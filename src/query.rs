@@ -1,8 +1,9 @@
-use crate::config::{KindFilter, SortMode};
+use crate::config::{DateFilter, KindFilter, SortMode};
 use crate::entry::FileEntry;
 use rayon::prelude::*;
 use std::cmp::Ordering;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MatchToken {
@@ -11,22 +12,26 @@ pub enum MatchToken {
 }
 
 impl MatchToken {
-    pub fn matches(&self, name_lower: &str, path_lower: &str) -> bool {
+    pub fn matches(&self, name_lower: &str, path_lower: &str, search_in_path: bool) -> bool {
         match self {
             MatchToken::Contains(term) => {
                 if term.contains('\\') || term.contains('/') {
                     let norm_term = term.replace('/', "\\");
                     path_lower.contains(&norm_term)
-                } else {
+                } else if search_in_path {
                     name_lower.contains(term) || path_lower.contains(term)
+                } else {
+                    name_lower.contains(term)
                 }
             }
             MatchToken::NotContains(term) => {
                 if term.contains('\\') || term.contains('/') {
                     let norm_term = term.replace('/', "\\");
                     !path_lower.contains(&norm_term)
-                } else {
+                } else if search_in_path {
                     !name_lower.contains(term) && !path_lower.contains(term)
+                } else {
+                    !name_lower.contains(term)
                 }
             }
         }
@@ -39,7 +44,7 @@ pub struct OrClause {
 }
 
 impl OrClause {
-    pub fn matches(&self, name_lower: &str, path_lower: &str) -> bool {
+    pub fn matches(&self, name_lower: &str, path_lower: &str, search_in_path: bool) -> bool {
         if self.tokens.is_empty() {
             return true;
         }
@@ -49,13 +54,13 @@ impl OrClause {
             .any(|t| matches!(t, MatchToken::Contains(_)));
         if has_positive {
             self.tokens.iter().any(|t| match t {
-                MatchToken::Contains(_) => t.matches(name_lower, path_lower),
+                MatchToken::Contains(_) => t.matches(name_lower, path_lower, search_in_path),
                 MatchToken::NotContains(_) => false,
             })
         } else {
             self.tokens
                 .iter()
-                .all(|t| t.matches(name_lower, path_lower))
+                .all(|t| t.matches(name_lower, path_lower, search_in_path))
         }
     }
 }
@@ -66,6 +71,10 @@ pub struct SearchQuery {
     pub and_clauses: Vec<OrClause>,
     /// ファイル / フォルダの絞り込み。パース結果ではなく UI トグルから設定する。
     pub kind: KindFilter,
+    /// 更新日時の期間フィルタ。UI ドロップダウンから設定する。
+    pub date_filter: DateFilter,
+    /// 親フォルダ名を含むフルパスを検索対象にするか。false なら名前のみ照合（/ や \ を含む語は例外）。
+    pub search_in_path: bool,
 }
 
 impl SearchQuery {
@@ -77,6 +86,8 @@ impl SearchQuery {
                 raw: input.to_string(),
                 and_clauses: Vec::new(),
                 kind: KindFilter::default(),
+                date_filter: DateFilter::default(),
+                search_in_path: false,
             };
         }
 
@@ -114,24 +125,40 @@ impl SearchQuery {
             raw: input.to_string(),
             and_clauses,
             kind: KindFilter::default(),
+            date_filter: DateFilter::default(),
+            search_in_path: false,
         }
     }
 
     /// 絞り込みが一切ない（全件そのまま通る）状態か。
     pub fn is_empty(&self) -> bool {
-        self.and_clauses.is_empty() && self.kind == KindFilter::Both
+        self.and_clauses.is_empty()
+            && self.kind == KindFilter::Both
+            && self.date_filter == DateFilter::All
     }
 
+    #[cfg(test)]
     pub fn matches(&self, entry: &FileEntry) -> bool {
+        let cutoff = self.date_filter.cutoff_time(SystemTime::now());
+        self.matches_with_cutoff(entry, cutoff)
+    }
+
+    pub fn matches_with_cutoff(&self, entry: &FileEntry, cutoff: Option<SystemTime>) -> bool {
         if !self.kind.accepts(entry.is_dir) {
             return false;
+        }
+        if let Some(min_time) = cutoff {
+            match entry.modified {
+                Some(mtime) if mtime >= min_time => {}
+                _ => return false,
+            }
         }
         if self.and_clauses.is_empty() {
             return true;
         }
-        self.and_clauses
-            .iter()
-            .all(|clause| clause.matches(&entry.name_lower, &entry.path_lower))
+        self.and_clauses.iter().all(|clause| {
+            clause.matches(&entry.name_lower, &entry.path_lower, self.search_in_path)
+        })
     }
 }
 
@@ -146,12 +173,14 @@ pub fn filter_indices_parallel(
         return Vec::new();
     }
 
+    let cutoff = query.date_filter.cutoff_time(SystemTime::now());
+
     let mut matched_indices: Vec<usize> = if query.is_empty() {
         (0..entries.len()).collect()
     } else {
         (0..entries.len())
             .into_par_iter()
-            .filter(|&i| query.matches(&entries[i]))
+            .filter(|&i| query.matches_with_cutoff(&entries[i], cutoff))
             .collect()
     };
 
@@ -323,5 +352,98 @@ mod tests {
 
         let empty = filter_indices_parallel(&list, &query, SortMode::NameAsc, 0);
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn test_search_in_path_toggle_and_slash_override() {
+        let entry = FileEntry::new(
+            "invoice.pdf".to_string(),
+            "C:\\Projects\\2026\\ClientA\\invoice.pdf".to_string(),
+            false,
+            100,
+            None,
+        );
+
+        // デフォルト（search_in_path = false）では親フォルダ名にはヒットしない
+        let q_name_only = SearchQuery::parse("clienta");
+        assert!(!q_name_only.matches(&entry));
+
+        // ファイル名そのものにはヒットする
+        let q_file_name = SearchQuery::parse("invoice");
+        assert!(q_file_name.matches(&entry));
+
+        // 名前のみモードでも / や \ を含む語は自動でパス照合される
+        let q_slash = SearchQuery::parse("2026/clienta");
+        assert!(q_slash.matches(&entry));
+
+        // search_in_path = true なら親フォルダ名でもヒットする
+        let mut q_with_path = SearchQuery::parse("clienta invoice");
+        q_with_path.search_in_path = true;
+        assert!(q_with_path.matches(&entry));
+
+        // NOT 検索も search_in_path に追従する
+        let q_not_name_only = SearchQuery::parse("!clienta");
+        assert!(q_not_name_only.matches(&entry));
+
+        let mut q_not_with_path = SearchQuery::parse("!clienta");
+        q_not_with_path.search_in_path = true;
+        assert!(!q_not_with_path.matches(&entry));
+    }
+
+    #[test]
+    fn test_date_filter_matches() {
+        let now = SystemTime::now();
+        let recent = FileEntry::new(
+            "recent.txt".to_string(),
+            "C:\\recent.txt".to_string(),
+            false,
+            10,
+            Some(now),
+        );
+        let ten_days_ago = FileEntry::new(
+            "ten_days.txt".to_string(),
+            "C:\\ten_days.txt".to_string(),
+            false,
+            10,
+            Some(now - Duration::from_secs(10 * 86_400)),
+        );
+        let two_years_ago = FileEntry::new(
+            "old.txt".to_string(),
+            "C:\\old.txt".to_string(),
+            false,
+            10,
+            Some(now - Duration::from_secs(730 * 86_400)),
+        );
+        let no_mtime = FileEntry::new(
+            "unknown.txt".to_string(),
+            "C:\\unknown.txt".to_string(),
+            false,
+            10,
+            None,
+        );
+
+        let mut q = SearchQuery::parse("");
+        q.date_filter = DateFilter::All;
+        assert!(q.matches(&recent));
+        assert!(q.matches(&two_years_ago));
+        assert!(q.matches(&no_mtime));
+
+        q.date_filter = DateFilter::Today;
+        assert!(q.matches(&recent));
+        assert!(!q.matches(&ten_days_ago));
+        assert!(!q.matches(&no_mtime));
+
+        q.date_filter = DateFilter::Last7Days;
+        assert!(q.matches(&recent));
+        assert!(!q.matches(&ten_days_ago));
+
+        q.date_filter = DateFilter::Last30Days;
+        assert!(q.matches(&recent));
+        assert!(q.matches(&ten_days_ago));
+        assert!(!q.matches(&two_years_ago));
+
+        q.date_filter = DateFilter::LastYear;
+        assert!(q.matches(&ten_days_ago));
+        assert!(!q.matches(&two_years_ago));
     }
 }

@@ -3,7 +3,7 @@
 //! 「再検索を減らす」ため、タブを切り替えても cached_entries/filtered_indices は
 //! 保持されたままになり、再スキャン・再検索は発生しない。
 
-use crate::config::{AppConfig, KindFilter, SortMode};
+use crate::config::{AppConfig, DateFilter, KindFilter, SortMode};
 use crate::entry::FileEntry;
 use crate::query::SearchQuery;
 use crate::scanner::{new_scan_thread_pool, start_scan, ScanControl, ScanMessage};
@@ -48,6 +48,8 @@ pub struct TabState {
     pub parsed_query: SearchQuery,
     pub sort_mode: SortMode,
     pub kind_filter: KindFilter,
+    pub date_filter: DateFilter,
+    pub search_in_path: bool,
 
     // キャッシュデータ（全件）
     pub cached_entries: Vec<Arc<FileEntry>>,
@@ -88,6 +90,7 @@ impl TabState {
         target_dir: String,
         kind_filter: KindFilter,
         sort_mode: SortMode,
+        search_in_path: bool,
     ) -> Self {
         let (tx, rx) = channel();
         let search_worker = SearchWorker::new(ctx);
@@ -99,10 +102,13 @@ impl TabState {
             parsed_query: {
                 let mut query = SearchQuery::parse("");
                 query.kind = kind_filter;
+                query.search_in_path = search_in_path;
                 query
             },
             sort_mode,
             kind_filter,
+            date_filter: DateFilter::All,
+            search_in_path,
             cached_entries: Vec::new(),
             filtered_indices: Vec::new(),
             is_dirty: false,
@@ -310,6 +316,8 @@ impl TabState {
         self.query_text = text;
         self.parsed_query = SearchQuery::parse(&self.query_text);
         self.parsed_query.kind = self.kind_filter;
+        self.parsed_query.date_filter = self.date_filter;
+        self.parsed_query.search_in_path = self.search_in_path;
         self.is_dirty = true;
         self.force_results_update = true;
     }
@@ -320,6 +328,26 @@ impl TabState {
         }
         self.kind_filter = kind;
         self.parsed_query.kind = kind;
+        self.is_dirty = true;
+        self.force_results_update = true;
+    }
+
+    pub fn set_date_filter(&mut self, date_filter: DateFilter) {
+        if self.date_filter == date_filter {
+            return;
+        }
+        self.date_filter = date_filter;
+        self.parsed_query.date_filter = date_filter;
+        self.is_dirty = true;
+        self.force_results_update = true;
+    }
+
+    pub fn set_search_in_path(&mut self, search_in_path: bool) {
+        if self.search_in_path == search_in_path {
+            return;
+        }
+        self.search_in_path = search_in_path;
+        self.parsed_query.search_in_path = search_in_path;
         self.is_dirty = true;
         self.force_results_update = true;
     }

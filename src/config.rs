@@ -33,6 +33,61 @@ impl KindFilter {
     }
 }
 
+/// 更新日時の期間フィルタ。サマリー行右端のドロップダウンで切り替える。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DateFilter {
+    #[default]
+    All, // すべて
+    Today,      // 今日（当日 00:00 以降）
+    Last7Days,  // 7日以内
+    Last30Days, // 30日以内
+    LastYear,   // 1年以内
+}
+
+impl DateFilter {
+    pub const ALL_VARIANTS: [DateFilter; 5] = [
+        DateFilter::All,
+        DateFilter::Today,
+        DateFilter::Last7Days,
+        DateFilter::Last30Days,
+        DateFilter::LastYear,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            DateFilter::All => "すべて",
+            DateFilter::Today => "今日",
+            DateFilter::Last7Days => "7日以内",
+            DateFilter::Last30Days => "30日以内",
+            DateFilter::LastYear => "1年以内",
+        }
+    }
+
+    /// フィルタ基準となる下限日時を返す（`All` の場合は `None`）。
+    pub fn cutoff_time(&self, now: std::time::SystemTime) -> Option<std::time::SystemTime> {
+        use std::time::Duration;
+
+        match self {
+            DateFilter::All => None,
+            DateFilter::Today => {
+                let local_now: chrono::DateTime<chrono::Local> = now.into();
+                let start_of_day = local_now
+                    .date_naive()
+                    .and_hms_opt(0, 0, 0)
+                    .and_then(|naive| naive.and_local_timezone(chrono::Local).earliest());
+                if let Some(dt) = start_of_day {
+                    Some(dt.into())
+                } else {
+                    now.checked_sub(Duration::from_secs(86_400))
+                }
+            }
+            DateFilter::Last7Days => now.checked_sub(Duration::from_secs(7 * 86_400)),
+            DateFilter::Last30Days => now.checked_sub(Duration::from_secs(30 * 86_400)),
+            DateFilter::LastYear => now.checked_sub(Duration::from_secs(365 * 86_400)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Bookmark {
     pub name: String,
@@ -50,6 +105,9 @@ pub struct AppConfig {
     pub sort_mode: SortMode,
     #[serde(default)]
     pub kind_filter: KindFilter,
+    /// 検索対象に親フォルダ名（フルパス）も含めるか。false のときは名前のみ照合。
+    #[serde(default)]
+    pub search_in_path: bool,
     /// 左ペイン（ファイル名＋更新日時）の幅。境界ドラッグで変わる。
     #[serde(default = "default_name_pane_width")]
     pub name_pane_width: f32,
@@ -69,6 +127,7 @@ impl Default for AppConfig {
             show_sidebar: true,
             sort_mode: SortMode::DateDesc,
             kind_filter: KindFilter::Both,
+            search_in_path: false,
             name_pane_width: default_name_pane_width(),
         }
     }

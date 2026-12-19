@@ -1,4 +1,4 @@
-use crate::config::{AppConfig, KindFilter, SortMode};
+use crate::config::{AppConfig, DateFilter, KindFilter, SortMode};
 use crate::entry::FileEntry;
 use crate::font::setup_japanese_fonts;
 use crate::tab::{ScanStatus, TabEvent, TabState};
@@ -47,8 +47,16 @@ impl FileSearchApp {
         let show_sidebar = config.show_sidebar;
         let sort_mode = config.sort_mode;
         let kind_filter = config.kind_filter;
+        let search_in_path = config.search_in_path;
 
-        let first_tab = TabState::new(cc.egui_ctx.clone(), 0, target_dir, kind_filter, sort_mode);
+        let first_tab = TabState::new(
+            cc.egui_ctx.clone(),
+            0,
+            target_dir,
+            kind_filter,
+            sort_mode,
+            search_in_path,
+        );
 
         Self {
             config,
@@ -69,9 +77,17 @@ impl FileSearchApp {
     fn open_new_tab(&mut self, ctx: &egui::Context, target_dir: String) {
         let kind_filter = self.config.kind_filter;
         let sort_mode = self.config.sort_mode;
+        let search_in_path = self.config.search_in_path;
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        let tab = TabState::new(ctx.clone(), id, target_dir, kind_filter, sort_mode);
+        let tab = TabState::new(
+            ctx.clone(),
+            id,
+            target_dir,
+            kind_filter,
+            sort_mode,
+            search_in_path,
+        );
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
     }
@@ -438,48 +454,68 @@ impl eframe::App for FileSearchApp {
             ui.add_space(6.0);
 
             // 2. 検索バー行
+            let mut next_search_in_path: Option<bool> = None;
             ui.horizontal(|ui| {
                 ui.label(RichText::new("🔍 検索:").strong().size(16.0));
-                let tab = self.active_tab();
-                let mut query_text = tab.query_text.clone();
-                let search_input = ui.add_sized(
-                    [ui.available_width() - 10.0, 28.0],
-                    egui::TextEdit::singleline(&mut query_text)
-                        .hint_text("キーワード（スペースでAND、| でOR、! で除外）")
-                        .font(egui::TextStyle::Heading)
-                        // IMEの候補選択に使うTabで次のウィジェットへ移動させない。
-                        .lock_focus(true),
-                );
-
-                if !tab.has_focused_search {
-                    search_input.request_focus();
-                    tab.has_focused_search = true;
-                }
-
-                // singlelineはEnterを受けると標準動作でフォーカスを手放す。
-                // IMEの確定Enterでは検索欄を使い続けられるよう、直ちに戻す。
-                if search_input.lost_focus()
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                {
-                    search_input.request_focus();
-                    // IME確定直後は変換対象が選択範囲として残ることがある。
-                    // そのまま打つと確定した文字を消してしまうので、
-                    // キャレットを末尾に畳んでおく。
-                    if let Some(mut state) =
-                        egui::text_edit::TextEditState::load(ui.ctx(), search_input.id)
-                    {
-                        let end = egui::text::CCursor::new(query_text.chars().count());
-                        state
-                            .cursor
-                            .set_char_range(Some(egui::text::CCursorRange::one(end)));
-                        state.store(ui.ctx(), search_input.id);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let tab = self.active_tab();
+                    let mut search_in_path = tab.search_in_path;
+                    let checkbox = ui
+                        .checkbox(&mut search_in_path, "パスも検索")
+                        .on_hover_text(if search_in_path {
+                            "親フォルダ名を含むフルパス全体から検索します（OFFで名前のみ検索）"
+                        } else {
+                            "ファイル名・フォルダ名のみから検索します（/ や \\ を含む語はパス検索になります）"
+                        });
+                    if checkbox.changed() {
+                        next_search_in_path = Some(search_in_path);
                     }
-                }
 
-                if search_input.changed() {
-                    tab.set_query_text(query_text);
-                }
+                    let mut query_text = tab.query_text.clone();
+                    let search_input = ui.add_sized(
+                        [ui.available_width(), 28.0],
+                        egui::TextEdit::singleline(&mut query_text)
+                            .hint_text("キーワード（スペースでAND、| でOR、! で除外）")
+                            .font(egui::TextStyle::Heading)
+                            // IMEの候補選択に使うTabで次のウィジェットへ移動させない。
+                            .lock_focus(true),
+                    );
+
+                    if !tab.has_focused_search {
+                        search_input.request_focus();
+                        tab.has_focused_search = true;
+                    }
+
+                    // singlelineはEnterを受けると標準動作でフォーカスを手放す。
+                    // IMEの確定Enterでは検索欄を使い続けられるよう、直ちに戻す。
+                    if search_input.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    {
+                        search_input.request_focus();
+                        // IME確定直後は変換対象が選択範囲として残ることがある。
+                        // そのまま打つと確定した文字を消してしまうので、
+                        // キャレットを末尾に畳んでおく。
+                        if let Some(mut state) =
+                            egui::text_edit::TextEditState::load(ui.ctx(), search_input.id)
+                        {
+                            let end = egui::text::CCursor::new(query_text.chars().count());
+                            state
+                                .cursor
+                                .set_char_range(Some(egui::text::CCursorRange::one(end)));
+                            state.store(ui.ctx(), search_input.id);
+                        }
+                    }
+
+                    if search_input.changed() {
+                        tab.set_query_text(query_text);
+                    }
+                });
             });
+            if let Some(search_in_path) = next_search_in_path {
+                self.active_tab().set_search_in_path(search_in_path);
+                self.config.search_in_path = search_in_path;
+                self.config.save();
+            }
 
             ui.add_space(8.0);
         });
@@ -668,6 +704,52 @@ impl eframe::App for FileSearchApp {
                             .size(11.0)
                             .color(Color32::GRAY),
                     );
+                }
+
+                // 右端：更新日時の期間フィルタ（ドロップダウン）
+                let mut next_date_filter: Option<DateFilter> = None;
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let current_date = tab.date_filter;
+                    if current_date != DateFilter::All
+                        && ui
+                            .small_button("✕")
+                            .on_hover_text("期間フィルタを解除（すべて表示）")
+                            .clicked()
+                    {
+                        next_date_filter = Some(DateFilter::All);
+                    }
+
+                    let selected_text = if current_date == DateFilter::All {
+                        RichText::new(current_date.label())
+                    } else {
+                        RichText::new(current_date.label())
+                            .strong()
+                            .color(Color32::from_rgb(130, 200, 255))
+                    };
+
+                    let mut selected = current_date;
+                    egui::ComboBox::from_id_source(("date_filter", tab.id))
+                        .selected_text(selected_text)
+                        .width(86.0)
+                        .show_ui(ui, |ui| {
+                            for variant in DateFilter::ALL_VARIANTS {
+                                ui.selectable_value(&mut selected, variant, variant.label());
+                            }
+                        });
+                    if selected != current_date {
+                        next_date_filter = Some(selected);
+                    }
+
+                    let label_color = if current_date == DateFilter::All {
+                        Color32::LIGHT_GRAY
+                    } else {
+                        Color32::from_rgb(130, 200, 255)
+                    };
+                    ui.label(RichText::new("📅 期間:").size(12.0).color(label_color));
+                });
+
+                if let Some(date_filter) = next_date_filter {
+                    tab.set_date_filter(date_filter);
                 }
             });
 
