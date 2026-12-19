@@ -173,6 +173,12 @@ pub struct AppConfig {
     /// 左ペイン（ファイル名＋更新日時）の幅。境界ドラッグで変わる。
     #[serde(default = "default_name_pane_width")]
     pub name_pane_width: f32,
+    /// 前回開いていたタブのフォルダ一覧（次回起動時に復元）
+    #[serde(default)]
+    pub open_tabs: Vec<String>,
+    /// 前回アクティブだったタブのインデックス
+    #[serde(default)]
+    pub active_tab_index: usize,
 }
 
 fn default_name_pane_width() -> f32 {
@@ -191,6 +197,8 @@ impl Default for AppConfig {
             kind_filter: KindFilter::Both,
             search_in_path: false,
             name_pane_width: default_name_pane_width(),
+            open_tabs: Vec::new(),
+            active_tab_index: 0,
         }
     }
 }

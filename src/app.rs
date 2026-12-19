@@ -51,20 +51,31 @@ impl FileSearchApp {
         let kind_filter = config.kind_filter;
         let search_in_path = config.search_in_path;
 
-        let first_tab = TabState::new(
-            cc.egui_ctx.clone(),
-            0,
-            target_dir,
-            kind_filter,
-            sort_mode,
-            search_in_path,
-        );
+        let initial_dirs: Vec<String> = if !config.open_tabs.is_empty() {
+            config.open_tabs.clone()
+        } else {
+            vec![target_dir]
+        };
+
+        let mut tabs = Vec::with_capacity(initial_dirs.len());
+        for (i, dir) in initial_dirs.into_iter().enumerate() {
+            tabs.push(TabState::new(
+                cc.egui_ctx.clone(),
+                i as u64,
+                dir,
+                kind_filter,
+                sort_mode,
+                search_in_path,
+            ));
+        }
+        let next_tab_id = tabs.len() as u64;
+        let active_tab = config.active_tab_index.min(tabs.len().saturating_sub(1));
 
         Self {
             config,
-            tabs: vec![first_tab],
-            active_tab: 0,
-            next_tab_id: 1,
+            tabs,
+            active_tab,
+            next_tab_id,
             pending_drag: None,
             toast_message: None,
             show_sidebar,
@@ -74,6 +85,12 @@ impl FileSearchApp {
 
     fn active_tab(&mut self) -> &mut TabState {
         &mut self.tabs[self.active_tab]
+    }
+
+    fn save_open_tabs(&mut self) {
+        self.config.open_tabs = self.tabs.iter().map(|t| t.target_dir.clone()).collect();
+        self.config.active_tab_index = self.active_tab;
+        self.config.save();
     }
 
     /// 現在のタブの検索対象・設定を引き継いだ新規タブを開く。
@@ -93,6 +110,7 @@ impl FileSearchApp {
         );
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
+        self.save_open_tabs();
     }
 
     fn close_tab(&mut self, index: usize) {
@@ -105,6 +123,7 @@ impl FileSearchApp {
         } else if self.active_tab > index {
             self.active_tab -= 1;
         }
+        self.save_open_tabs();
     }
 
     fn show_toast(&mut self, text: &str) {
@@ -218,6 +237,7 @@ impl eframe::App for FileSearchApp {
         // バックグラウンド処理の反映（全タブ分）
         // ==========================================
         let mut any_scanning = false;
+        let mut tabs_validated = false;
         let max_results = self.config.max_results;
         for tab in self.tabs.iter_mut() {
             for event in tab.check_background_messages() {
@@ -225,7 +245,7 @@ impl eframe::App for FileSearchApp {
                     TabEvent::Validated(path) => {
                         self.config.last_target_dir = path.clone();
                         self.config.add_recent_folder(&path);
-                        self.config.save();
+                        tabs_validated = true;
                     }
                 }
             }
@@ -234,6 +254,9 @@ impl eframe::App for FileSearchApp {
             if tab.scan_status == ScanStatus::Scanning {
                 any_scanning = true;
             }
+        }
+        if tabs_validated {
+            self.save_open_tabs();
         }
 
         if any_scanning {
@@ -295,13 +318,16 @@ impl eframe::App for FileSearchApp {
         }
         if next_tab_shortcut && self.tabs.len() > 1 {
             self.active_tab = (self.active_tab + 1) % self.tabs.len();
+            self.save_open_tabs();
         }
         if prev_tab_shortcut && self.tabs.len() > 1 {
             self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len();
+            self.save_open_tabs();
         }
         if let Some(idx) = digit_tab_shortcut {
-            if idx < self.tabs.len() {
+            if idx < self.tabs.len() && idx != self.active_tab {
                 self.active_tab = idx;
+                self.save_open_tabs();
             }
         }
         if focus_search_shortcut {
@@ -331,12 +357,19 @@ impl eframe::App for FileSearchApp {
 
                             ui.group(|ui| {
                                 ui.horizontal(|ui| {
-                                    if ui.selectable_label(is_active, RichText::new(label)).clicked()
-                                    {
+                                    let tab_resp =
+                                        ui.selectable_label(is_active, RichText::new(label));
+                                    if tab_resp.clicked() {
                                         tab_to_activate = Some(index);
                                     }
+                                    if self.tabs.len() > 1 && tab_resp.middle_clicked() {
+                                        tab_to_close = Some(index);
+                                    }
                                     if self.tabs.len() > 1
-                                        && ui.small_button("✕").on_hover_text("タブを閉じる (Ctrl+W)").clicked()
+                                        && ui
+                                            .small_button("✕")
+                                            .on_hover_text("タブを閉じる (Ctrl+W)")
+                                            .clicked()
                                     {
                                         tab_to_close = Some(index);
                                     }
@@ -358,7 +391,10 @@ impl eframe::App for FileSearchApp {
         });
 
         if let Some(index) = tab_to_activate {
-            self.active_tab = index;
+            if index != self.active_tab {
+                self.active_tab = index;
+                self.save_open_tabs();
+            }
         }
         if let Some(index) = tab_to_close {
             self.close_tab(index);
@@ -630,6 +666,7 @@ impl eframe::App for FileSearchApp {
         // 左ペイン（サイドバー：お気に入り＆検索履歴）
         // ==========================================
         let mut target_to_switch: Option<String> = None;
+        let mut target_to_open_new_tab: Option<String> = None;
         let mut fav_to_remove: Option<usize> = None;
         let mut clear_recents_requested = false;
 
@@ -656,13 +693,31 @@ impl eframe::App for FileSearchApp {
                                 let is_active = active_dir.trim() == bookmark.path.trim();
 
                                 ui.horizontal(|ui| {
-                                    let btn = ui.selectable_label(
-                                        is_active,
-                                        RichText::new(format!("📁 {}", bookmark.name)).strong(),
-                                    );
-                                    if btn.on_hover_text(&bookmark.path).clicked() {
+                                    let btn = ui
+                                        .selectable_label(
+                                            is_active,
+                                            RichText::new(format!("📁 {}", bookmark.name)).strong(),
+                                        )
+                                        .on_hover_text(format!(
+                                            "{}\n（中クリックで新しいタブで開く）",
+                                            bookmark.path
+                                        ));
+                                    if btn.clicked() {
                                         target_to_switch = Some(bookmark.path.clone());
                                     }
+                                    if btn.middle_clicked() {
+                                        target_to_open_new_tab = Some(bookmark.path.clone());
+                                    }
+                                    btn.context_menu(|ui| {
+                                        if ui.button("📑 新しいタブで開く").clicked() {
+                                            target_to_open_new_tab = Some(bookmark.path.clone());
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("✕ お気に入りから削除").clicked() {
+                                            fav_to_remove = Some(idx);
+                                            ui.close_menu();
+                                        }
+                                    });
 
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         if ui.small_button("✕").on_hover_text("お気に入りから削除").clicked() {
@@ -699,10 +754,24 @@ impl eframe::App for FileSearchApp {
 
                                 ui.horizontal(|ui| {
                                     let label_text = format!("📂 {}", folder_name);
-                                    let btn = ui.selectable_label(is_active, RichText::new(label_text));
-                                    if btn.on_hover_text(path_str).clicked() {
+                                    let btn = ui
+                                        .selectable_label(is_active, RichText::new(label_text))
+                                        .on_hover_text(format!(
+                                            "{}\n（中クリックで新しいタブで開く）",
+                                            path_str
+                                        ));
+                                    if btn.clicked() {
                                         target_to_switch = Some(path_str.clone());
                                     }
+                                    if btn.middle_clicked() {
+                                        target_to_open_new_tab = Some(path_str.clone());
+                                    }
+                                    btn.context_menu(|ui| {
+                                        if ui.button("📑 新しいタブで開く").clicked() {
+                                            target_to_open_new_tab = Some(path_str.clone());
+                                            ui.close_menu();
+                                        }
+                                    });
                                 });
                             }
                         }
@@ -716,6 +785,9 @@ impl eframe::App for FileSearchApp {
             let tab = self.active_tab();
             tab.target_dir = path;
             tab.trigger_scan();
+        }
+        if let Some(path) = target_to_open_new_tab {
+            self.open_new_tab(ctx, path);
         }
         if let Some(idx) = fav_to_remove {
             self.config.remove_favorite(idx);
@@ -734,6 +806,7 @@ impl eframe::App for FileSearchApp {
         let mut copy_files_request: Option<Vec<String>> = None;
         let mut copy_text_request: Option<String> = None;
         let mut search_in_folder_request: Option<String> = None;
+        let mut search_in_new_tab_request: Option<String> = None;
         let mut open_in_explorer_request: Option<String> = None;
 
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -1052,6 +1125,7 @@ impl eframe::App for FileSearchApp {
                 CopyToClipboard(String),
                 CopyFilesToClipboard(Vec<String>),
                 SearchInFolder(String),
+                SearchInNewTab(String),
             }
 
             // 行の右クリックメニュー。選択済み行なら選択分をまとめて対象にする。
@@ -1065,6 +1139,10 @@ impl eframe::App for FileSearchApp {
                 if entry.is_dir {
                     if ui.button("\u{1F50D} このフォルダ内を検索対象に").clicked() {
                         action = Some(TableAction::SearchInFolder(entry.path.clone()));
+                        ui.close_menu();
+                    }
+                    if ui.button("📑 新しいタブでこのフォルダを検索").clicked() {
+                        action = Some(TableAction::SearchInNewTab(entry.path.clone()));
                         ui.close_menu();
                     }
                     ui.separator();
@@ -1517,6 +1595,9 @@ impl eframe::App for FileSearchApp {
                 Some(TableAction::SearchInFolder(path)) => {
                     search_in_folder_request = Some(path);
                 }
+                Some(TableAction::SearchInNewTab(path)) => {
+                    search_in_new_tab_request = Some(path);
+                }
                 None => {}
             }
 
@@ -1532,6 +1613,9 @@ impl eframe::App for FileSearchApp {
             let tab = self.active_tab();
             tab.target_dir = path;
             tab.trigger_scan();
+        }
+        if let Some(path) = search_in_new_tab_request {
+            self.open_new_tab(ctx, path);
         }
         if let Some(text) = copy_text_request {
             self.copy_to_clipboard(&text);
