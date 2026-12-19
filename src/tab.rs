@@ -448,3 +448,13 @@ impl TabState {
         config.favorites.iter().any(|b| b.path == trimmed)
     }
 }
+
+impl Drop for TabState {
+    fn drop(&mut self) {
+        // 一時停止（Paused）のままタブを閉じた場合でも、Condvar で待機中の
+        // スキャンスレッドを起こして確実に終了させる。
+        if let Some(control) = &self.scan_control {
+            control.cancel();
+        }
+    }
+}
