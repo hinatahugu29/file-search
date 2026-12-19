@@ -1,4 +1,5 @@
 use crate::entry::FileEntry;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
@@ -85,6 +86,7 @@ impl ScanControl {
 struct WalkContext {
     tx: Sender<ScanMessage>,
     control: ScanControl,
+    excluded_dirs: HashSet<String>,
     buffer: Mutex<Vec<Arc<FileEntry>>>,
     total_count: AtomicUsize,
     warning_count: AtomicUsize,
@@ -94,10 +96,11 @@ struct WalkContext {
 }
 
 impl WalkContext {
-    fn new(tx: Sender<ScanMessage>, control: ScanControl) -> Self {
+    fn new(tx: Sender<ScanMessage>, control: ScanControl, excluded_dirs: HashSet<String>) -> Self {
         Self {
             tx,
             control,
+            excluded_dirs,
             buffer: Mutex::new(Vec::with_capacity(BATCH_SIZE)),
             total_count: AtomicUsize::new(0),
             warning_count: AtomicUsize::new(0),
@@ -233,13 +236,23 @@ fn walk_directory<'scope>(
 
         let path = dir_entry.path();
         let is_dir = file_type.is_dir();
+        let file_name = dir_entry.file_name().to_string_lossy().to_string();
+
+        // 除外フォルダに一致する場合はエントリ登録・サブディレクトリ走査ともにスキップする
+        if is_dir
+            && !ctx.excluded_dirs.is_empty()
+            && ctx.excluded_dirs.contains(&file_name.to_lowercase())
+        {
+            continue;
+        }
+
         let (size, modified) = match dir_entry.metadata() {
             Ok(metadata) => (metadata.len(), metadata.modified().ok()),
             Err(_) => (0, None),
         };
 
         entries.push(Arc::new(FileEntry::new(
-            dir_entry.file_name().to_string_lossy().to_string(),
+            file_name,
             path.to_string_lossy().to_string(),
             is_dir,
             size,
@@ -289,6 +302,7 @@ pub fn start_scan(
     tx: Sender<ScanMessage>,
     control: ScanControl,
     pool: Arc<rayon::ThreadPool>,
+    excluded_dirs: Vec<String>,
 ) {
     std::thread::spawn(move || {
         if control.is_cancelled.load(Ordering::Relaxed) {
@@ -309,11 +323,21 @@ pub fn start_scan(
             return;
         }
 
+        let excluded_set: HashSet<String> = excluded_dirs
+            .into_iter()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+
         let start_time = Instant::now();
 
         // フォルダ切り替え直後などの一時的なルート読込失敗は一度だけ再試行する。
         for attempt in 0..2 {
-            let ctx = Arc::new(WalkContext::new(tx.clone(), control.clone()));
+            let ctx = Arc::new(WalkContext::new(
+                tx.clone(),
+                control.clone(),
+                excluded_set.clone(),
+            ));
 
             push_root_entry(path, &ctx);
 
@@ -365,4 +389,57 @@ pub fn start_scan(
             return;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+
+    #[test]
+    fn test_scan_skips_excluded_folders() {
+        let base = std::env::temp_dir().join(format!(
+            "file_search_app_exclude_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("src")).unwrap();
+        std::fs::create_dir_all(base.join("node_modules").join("pkg")).unwrap();
+        std::fs::write(base.join("src").join("main.rs"), "fn main() {}").unwrap();
+        std::fs::write(
+            base.join("node_modules").join("pkg").join("index.js"),
+            "console.log(1);",
+        )
+        .unwrap();
+
+        let (tx, rx) = channel();
+        let control = ScanControl::new();
+        let pool = new_scan_thread_pool();
+        start_scan(
+            base.to_string_lossy().to_string(),
+            tx,
+            control,
+            pool,
+            vec!["node_modules".to_string()],
+        );
+
+        let mut names = Vec::new();
+        while let Ok(msg) = rx.recv() {
+            match msg {
+                ScanMessage::Batch(batch) => {
+                    for entry in batch {
+                        names.push(entry.file_name.clone());
+                    }
+                }
+                ScanMessage::Complete { .. } | ScanMessage::Error(_) => break,
+                ScanMessage::Validated(_) => {}
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(names.iter().any(|n| n == "main.rs"));
+        assert!(!names.iter().any(|n| n == "node_modules"));
+        assert!(!names.iter().any(|n| n == "index.js"));
+    }
 }

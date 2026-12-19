@@ -21,6 +21,8 @@ pub struct FileSearchApp {
     toast_message: Option<(String, std::time::Instant)>,
     show_sidebar: bool,
     focus_search_requested: bool,
+    show_exclude_window: bool,
+    new_exclude_input: String,
 }
 
 impl FileSearchApp {
@@ -57,6 +59,7 @@ impl FileSearchApp {
             vec![target_dir]
         };
 
+        let excluded_dirs = config.active_excluded_folders();
         let mut tabs = Vec::with_capacity(initial_dirs.len());
         for (i, dir) in initial_dirs.into_iter().enumerate() {
             tabs.push(TabState::new(
@@ -66,6 +69,7 @@ impl FileSearchApp {
                 kind_filter,
                 sort_mode,
                 search_in_path,
+                excluded_dirs.clone(),
             ));
         }
         let next_tab_id = tabs.len() as u64;
@@ -80,11 +84,18 @@ impl FileSearchApp {
             toast_message: None,
             show_sidebar,
             focus_search_requested: false,
+            show_exclude_window: false,
+            new_exclude_input: String::new(),
         }
     }
 
     fn active_tab(&mut self) -> &mut TabState {
         &mut self.tabs[self.active_tab]
+    }
+
+    fn trigger_active_scan(&mut self) {
+        let excluded = self.config.active_excluded_folders();
+        self.active_tab().trigger_scan(excluded);
     }
 
     fn save_open_tabs(&mut self) {
@@ -98,6 +109,7 @@ impl FileSearchApp {
         let kind_filter = self.config.kind_filter;
         let sort_mode = self.config.sort_mode;
         let search_in_path = self.config.search_in_path;
+        let excluded_dirs = self.config.active_excluded_folders();
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         let tab = TabState::new(
@@ -107,6 +119,7 @@ impl FileSearchApp {
             kind_filter,
             sort_mode,
             search_in_path,
+            excluded_dirs,
         );
         self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
@@ -385,6 +398,23 @@ impl eframe::App for FileSearchApp {
                     {
                         new_tab_requested = true;
                     }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let exclude_label = if self.config.use_excluded_folders
+                            && !self.config.excluded_folders.is_empty()
+                        {
+                            format!("⚙ 除外 ({})", self.config.excluded_folders.len())
+                        } else {
+                            "⚙ 除外 (OFF)".to_string()
+                        };
+                        if ui
+                            .button(exclude_label)
+                            .on_hover_text("走査からスキップする除外フォルダを設定します")
+                            .clicked()
+                        {
+                            self.show_exclude_window = !self.show_exclude_window;
+                        }
+                    });
                 });
             });
             ui.add_space(4.0);
@@ -437,7 +467,7 @@ impl eframe::App for FileSearchApp {
                                 .on_hover_text("キャッシュをクリアして最初から再スキャンします")
                                 .clicked()
                             {
-                                self.active_tab().trigger_scan();
+                                self.trigger_active_scan();
                             }
                             if ui
                                 .button("⏸ 一時停止")
@@ -455,7 +485,7 @@ impl eframe::App for FileSearchApp {
                                 .on_hover_text("キャッシュをクリアして最初から再スキャンします")
                                 .clicked()
                             {
-                                self.active_tab().trigger_scan();
+                                self.trigger_active_scan();
                             }
                             if ui
                                 .button(
@@ -476,12 +506,12 @@ impl eframe::App for FileSearchApp {
                                 .on_hover_text("フォルダ内を最初から再スキャンします")
                                 .clicked()
                             {
-                                self.active_tab().trigger_scan();
+                                self.trigger_active_scan();
                             }
                         }
                         ScanStatus::Failed => {
                             if ui.button("🔄 再試行").clicked() {
-                                self.active_tab().trigger_scan();
+                                self.trigger_active_scan();
                             }
                         }
                     }
@@ -517,9 +547,8 @@ impl eframe::App for FileSearchApp {
                             .set_directory(&current_dir)
                             .pick_folder()
                         {
-                            let tab = self.active_tab();
-                            tab.target_dir = folder.to_string_lossy().to_string();
-                            tab.trigger_scan();
+                            self.active_tab().target_dir = folder.to_string_lossy().to_string();
+                            self.trigger_active_scan();
                         }
                     }
 
@@ -530,7 +559,7 @@ impl eframe::App for FileSearchApp {
                             .hint_text("検索する親フォルダのパス（例: D:\\Projects）"),
                     );
                     if dir_edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        self.active_tab().trigger_scan();
+                        self.trigger_active_scan();
                     }
                 });
             });
@@ -782,9 +811,8 @@ impl eframe::App for FileSearchApp {
         }
 
         if let Some(path) = target_to_switch {
-            let tab = self.active_tab();
-            tab.target_dir = path;
-            tab.trigger_scan();
+            self.active_tab().target_dir = path;
+            self.trigger_active_scan();
         }
         if let Some(path) = target_to_open_new_tab {
             self.open_new_tab(ctx, path);
@@ -1610,9 +1638,8 @@ impl eframe::App for FileSearchApp {
             self.open_in_explorer(&path);
         }
         if let Some(path) = search_in_folder_request {
-            let tab = self.active_tab();
-            tab.target_dir = path;
-            tab.trigger_scan();
+            self.active_tab().target_dir = path;
+            self.trigger_active_scan();
         }
         if let Some(path) = search_in_new_tab_request {
             self.open_new_tab(ctx, path);
@@ -1658,6 +1685,110 @@ impl eframe::App for FileSearchApp {
             } else if list_enter {
                 let msg = self.active_tab().open_selected();
                 self.show_toast_opt(msg);
+            }
+        }
+
+        // 除外フォルダ設定ウィンドウ
+        if self.show_exclude_window {
+            let mut open = self.show_exclude_window;
+            let mut rescan_requested = false;
+            egui::Window::new("⚙ 除外フォルダ設定")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(340.0)
+                .show(ctx, |ui| {
+                    ui.label(
+                        RichText::new(
+                            "指定した名前のフォルダは走査時にスキップされます（大文字・小文字無視）。",
+                        )
+                        .size(12.0)
+                        .color(Color32::LIGHT_GRAY),
+                    );
+                    ui.add_space(6.0);
+
+                    if ui
+                        .checkbox(
+                            &mut self.config.use_excluded_folders,
+                            "走査時に除外フォルダをスキップする",
+                        )
+                        .changed()
+                    {
+                        self.config.save();
+                    }
+
+                    ui.separator();
+
+                    let mut remove_idx: Option<usize> = None;
+                    ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        if self.config.excluded_folders.is_empty() {
+                            ui.label(
+                                RichText::new("除外フォルダは登録されていません。")
+                                    .size(11.0)
+                                    .color(Color32::GRAY),
+                            );
+                        } else {
+                            for (idx, name) in self.config.excluded_folders.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.label(format!("📁 {}", name));
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("✕").clicked() {
+                                                remove_idx = Some(idx);
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                        }
+                    });
+                    if let Some(idx) = remove_idx {
+                        self.config.remove_excluded_folder(idx);
+                        self.config.save();
+                    }
+
+                    ui.separator();
+
+                    ui.horizontal(|ui| {
+                        let input = ui.add_sized(
+                            [220.0, 22.0],
+                            egui::TextEdit::singleline(&mut self.new_exclude_input)
+                                .hint_text("例: dist, .venv, __pycache__"),
+                        );
+                        let enter =
+                            input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if (ui.button("追加").clicked() || enter)
+                            && self.config.add_excluded_folder(&self.new_exclude_input)
+                        {
+                            self.new_exclude_input.clear();
+                            self.config.save();
+                        }
+                    });
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("既定に戻す").clicked() {
+                            self.config.reset_excluded_folders();
+                            self.config.save();
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .button(
+                                    RichText::new("🔄 現在のタブを再スキャン")
+                                        .color(Color32::from_rgb(130, 200, 255))
+                                        .strong(),
+                                )
+                                .clicked()
+                            {
+                                rescan_requested = true;
+                            }
+                        });
+                    });
+                });
+            self.show_exclude_window = open;
+            if rescan_requested {
+                self.trigger_active_scan();
             }
         }
 

@@ -179,10 +179,28 @@ pub struct AppConfig {
     /// 前回アクティブだったタブのインデックス
     #[serde(default)]
     pub active_tab_index: usize,
+    /// 走査時に除外フォルダをスキップするか
+    #[serde(default = "default_use_excluded_folders")]
+    pub use_excluded_folders: bool,
+    /// 走査から除外するフォルダ名（大文字・小文字無視）
+    #[serde(default = "default_excluded_folders")]
+    pub excluded_folders: Vec<String>,
 }
 
 fn default_name_pane_width() -> f32 {
     420.0
+}
+
+fn default_use_excluded_folders() -> bool {
+    true
+}
+
+fn default_excluded_folders() -> Vec<String> {
+    vec![
+        ".git".to_string(),
+        "node_modules".to_string(),
+        "target".to_string(),
+    ]
 }
 
 impl Default for AppConfig {
@@ -199,6 +217,8 @@ impl Default for AppConfig {
             name_pane_width: default_name_pane_width(),
             open_tabs: Vec::new(),
             active_tab_index: 0,
+            use_excluded_folders: default_use_excluded_folders(),
+            excluded_folders: default_excluded_folders(),
         }
     }
 }
@@ -277,5 +297,43 @@ impl AppConfig {
 
     pub fn clear_recents(&mut self) {
         self.recent_folders.clear();
+    }
+
+    pub fn active_excluded_folders(&self) -> Vec<String> {
+        if !self.use_excluded_folders {
+            return Vec::new();
+        }
+        self.excluded_folders
+            .iter()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect()
+    }
+
+    pub fn add_excluded_folder(&mut self, name: &str) -> bool {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let lower = trimmed.to_lowercase();
+        if self
+            .excluded_folders
+            .iter()
+            .any(|existing| existing.trim().to_lowercase() == lower)
+        {
+            return false;
+        }
+        self.excluded_folders.push(trimmed.to_string());
+        true
+    }
+
+    pub fn remove_excluded_folder(&mut self, index: usize) {
+        if index < self.excluded_folders.len() {
+            self.excluded_folders.remove(index);
+        }
+    }
+
+    pub fn reset_excluded_folders(&mut self) {
+        self.excluded_folders = default_excluded_folders();
     }
 }

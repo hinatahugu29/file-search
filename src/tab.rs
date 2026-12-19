@@ -96,6 +96,7 @@ impl TabState {
         kind_filter: KindFilter,
         sort_mode: SortMode,
         search_in_path: bool,
+        excluded_dirs: Vec<String>,
     ) -> Self {
         let (tx, rx) = channel();
         let search_worker = SearchWorker::new(ctx);
@@ -138,7 +139,7 @@ impl TabState {
         };
 
         if !target_dir.trim().is_empty() {
-            tab.trigger_scan();
+            tab.trigger_scan(excluded_dirs);
         }
 
         tab
@@ -158,7 +159,7 @@ impl TabState {
     }
 
     /// 最初から再スキャン（新規開始）
-    pub fn trigger_scan(&mut self) {
+    pub fn trigger_scan(&mut self, excluded_dirs: Vec<String>) {
         let dir = self.target_dir.trim().to_string();
         if dir.is_empty() {
             self.status_message = "フォルダパスを指定してください。".to_string();
@@ -188,7 +189,13 @@ impl TabState {
         self.force_results_update = true;
         self.status_message = format!("スキャン中... ({})", dir);
 
-        start_scan(dir, self.tx.clone(), control, Arc::clone(&self.scan_pool));
+        start_scan(
+            dir,
+            self.tx.clone(),
+            control,
+            Arc::clone(&self.scan_pool),
+            excluded_dirs,
+        );
     }
 
     /// 走査の一時停止（Pause）
