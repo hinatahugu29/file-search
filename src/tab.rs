@@ -78,10 +78,12 @@ pub struct TabState {
     // 複数タブを同時スキャンしても互いのワーカーを奪い合わない。
     scan_pool: Arc<rayon::ThreadPool>,
 
-    // 選択状態。selected_path が実際の選択集合、selected_path は
+    // 選択状態。selected_paths が実際の選択集合、selected_path は
     // Shift+クリックの範囲選択の起点（アンカー）を兼ねた「最後に触った行」。
     pub selected_path: Option<String>,
     pub selected_paths: HashSet<String>,
+    // キーボード移動時にスクロール追従させる対象の行番号（1フレーム消費）
+    pub scroll_to_row: Option<usize>,
 
     pub has_focused_search: bool,
 }
@@ -131,6 +133,7 @@ impl TabState {
             scan_pool: new_scan_thread_pool(),
             selected_path: None,
             selected_paths: HashSet::new(),
+            scroll_to_row: None,
             has_focused_search: false,
         };
 
@@ -425,6 +428,74 @@ impl TabState {
                 .get(index)
                 .is_some_and(|entry| entry.path == path)
         })
+    }
+
+    /// 現在の表示順を保った選択中パス一覧を返す
+    pub fn visible_selected_paths(&self) -> Vec<String> {
+        self.filtered_indices
+            .iter()
+            .filter_map(|&index| self.cached_entries.get(index))
+            .filter(|entry| self.selected_paths.contains(&entry.path))
+            .map(|entry| entry.path.clone())
+            .collect()
+    }
+
+    /// キーボードの ↑ / ↓ で選択行を移動する。移動先の行番号を返す。
+    pub fn move_selection(&mut self, delta: isize, shift: bool) -> Option<usize> {
+        let len = self.filtered_indices.len();
+        if len == 0 {
+            return None;
+        }
+
+        let current_row = self
+            .selected_path
+            .as_deref()
+            .and_then(|p| self.row_of_path(p));
+
+        let next_row = match current_row {
+            Some(row) => {
+                let target = row as isize + delta;
+                target.clamp(0, (len - 1) as isize) as usize
+            }
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    len - 1
+                }
+            }
+        };
+
+        let entry_idx = *self.filtered_indices.get(next_row)?;
+        let path = self.cached_entries.get(entry_idx)?.path.clone();
+
+        if shift && current_row.is_some() {
+            self.selected_paths.insert(path.clone());
+            self.selected_path = Some(path);
+        } else {
+            self.selected_paths.clear();
+            self.selected_paths.insert(path.clone());
+            self.selected_path = Some(path);
+        }
+
+        self.scroll_to_row = Some(next_row);
+        Some(next_row)
+    }
+
+    /// 結果一覧の先頭行を選択する（検索欄から ↓ を押したとき用）
+    pub fn select_first_row(&mut self) -> bool {
+        let Some(&entry_idx) = self.filtered_indices.first() else {
+            return false;
+        };
+        let Some(entry) = self.cached_entries.get(entry_idx) else {
+            return false;
+        };
+        let path = entry.path.clone();
+        self.selected_paths.clear();
+        self.selected_paths.insert(path.clone());
+        self.selected_path = Some(path);
+        self.scroll_to_row = Some(0);
+        true
     }
 
     /// 選択中の項目を既定のアプリで開く。Enter キーからの実行に使う。

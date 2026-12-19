@@ -20,6 +20,7 @@ pub struct FileSearchApp {
     pending_drag: Option<Vec<String>>,
     toast_message: Option<(String, std::time::Instant)>,
     show_sidebar: bool,
+    focus_search_requested: bool,
 }
 
 impl FileSearchApp {
@@ -67,6 +68,7 @@ impl FileSearchApp {
             pending_drag: None,
             toast_message: None,
             show_sidebar,
+            focus_search_requested: false,
         }
     }
 
@@ -245,12 +247,43 @@ impl eframe::App for FileSearchApp {
         }
 
         // ==========================================
-        // タブ操作のショートカット（Ctrl+T: 新規タブ、Ctrl+W: タブを閉じる）
+        // グローバルショートカット
+        // Ctrl+T: 新規タブ / Ctrl+W: タブを閉じる / Ctrl+Tab: タブ切替
+        // Ctrl+1..9: 番号タブ切替 / Ctrl+F, Ctrl+L: 検索欄へフォーカス
         // ==========================================
-        let (new_tab_shortcut, close_tab_shortcut) = ctx.input(|input| {
+        let (
+            new_tab_shortcut,
+            close_tab_shortcut,
+            next_tab_shortcut,
+            prev_tab_shortcut,
+            focus_search_shortcut,
+            digit_tab_shortcut,
+        ) = ctx.input(|input| {
+            let cmd = input.modifiers.command;
+            let shift = input.modifiers.shift;
+            let digit_keys = [
+                egui::Key::Num1,
+                egui::Key::Num2,
+                egui::Key::Num3,
+                egui::Key::Num4,
+                egui::Key::Num5,
+                egui::Key::Num6,
+                egui::Key::Num7,
+                egui::Key::Num8,
+                egui::Key::Num9,
+            ];
+            let digit = if cmd {
+                digit_keys.iter().position(|&k| input.key_pressed(k))
+            } else {
+                None
+            };
             (
-                input.modifiers.command && input.key_pressed(egui::Key::T),
-                input.modifiers.command && input.key_pressed(egui::Key::W),
+                cmd && input.key_pressed(egui::Key::T),
+                cmd && input.key_pressed(egui::Key::W),
+                cmd && !shift && input.key_pressed(egui::Key::Tab),
+                cmd && shift && input.key_pressed(egui::Key::Tab),
+                cmd && (input.key_pressed(egui::Key::F) || input.key_pressed(egui::Key::L)),
+                digit,
             )
         });
         if new_tab_shortcut {
@@ -259,6 +292,20 @@ impl eframe::App for FileSearchApp {
         }
         if close_tab_shortcut {
             self.close_tab(self.active_tab);
+        }
+        if next_tab_shortcut && self.tabs.len() > 1 {
+            self.active_tab = (self.active_tab + 1) % self.tabs.len();
+        }
+        if prev_tab_shortcut && self.tabs.len() > 1 {
+            self.active_tab = (self.active_tab + self.tabs.len() - 1) % self.tabs.len();
+        }
+        if let Some(idx) = digit_tab_shortcut {
+            if idx < self.tabs.len() {
+                self.active_tab = idx;
+            }
+        }
+        if focus_search_shortcut {
+            self.focus_search_requested = true;
         }
 
         // ==========================================
@@ -459,6 +506,7 @@ impl eframe::App for FileSearchApp {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("🔍 検索:").strong().size(16.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let focus_requested = std::mem::take(&mut self.focus_search_requested);
                     let tab = self.active_tab();
                     let mut search_in_path = tab.search_in_path;
                     let checkbox = ui
@@ -482,9 +530,35 @@ impl eframe::App for FileSearchApp {
                             .lock_focus(true),
                     );
 
-                    if !tab.has_focused_search {
+                    if !tab.has_focused_search || focus_requested {
                         search_input.request_focus();
                         tab.has_focused_search = true;
+                        if focus_requested {
+                            if let Some(mut state) =
+                                egui::text_edit::TextEditState::load(ui.ctx(), search_input.id)
+                            {
+                                let start = egui::text::CCursor::new(0);
+                                let end = egui::text::CCursor::new(query_text.chars().count());
+                                state
+                                    .cursor
+                                    .set_char_range(Some(egui::text::CCursorRange::two(start, end)));
+                                state.store(ui.ctx(), search_input.id);
+                            }
+                        }
+                    }
+
+                    // 検索欄から ↓ キーで結果一覧の先頭行へフォーカスを移す（IME変換中は除外）
+                    if search_input.has_focus()
+                        && ui.input(|input| {
+                            input.key_pressed(egui::Key::ArrowDown)
+                                && !input
+                                    .events
+                                    .iter()
+                                    .any(|event| matches!(event, egui::Event::Ime(_)))
+                        })
+                        && tab.select_first_row()
+                    {
+                        ui.ctx().memory_mut(|memory| memory.stop_text_input());
                     }
 
                     // singlelineはEnterを受けると標準動作でフォーカスを手放す。
@@ -1174,9 +1248,12 @@ impl eframe::App for FileSearchApp {
             // 3. 結果テーブル
             // 行高は固定。長いファイル名・長いパスは折り返さず省略し（ホバーで全文）、
             // show_rows による可視行だけの描画を維持する。
-            ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show_rows(
+            let mut scroll_area = ScrollArea::vertical().auto_shrink([false, false]);
+            if let Some(target_row) = tab.scroll_to_row.take() {
+                let target_offset = (target_row.saturating_sub(2) as f32) * ROW_HEIGHT;
+                scroll_area = scroll_area.vertical_scroll_offset(target_offset);
+            }
+            scroll_area.show_rows(
                     ui,
                     ROW_HEIGHT,
                     tab.filtered_indices.len(),
@@ -1463,19 +1540,41 @@ impl eframe::App for FileSearchApp {
             self.copy_files_to_clipboard(&paths);
         }
 
-        // 入力欄にフォーカスが無いとき（＝一覧を操作しているとき）だけ、
-        // Enter で選択項目を開く。IME の確定 Enter と衝突させないため、
-        // 変換イベントが来ているフレームでは無視する。
-        let list_enter_pressed = ctx.input(|input| {
-            input.key_pressed(egui::Key::Enter)
-                && !input
+        // 入力欄にフォーカスが無いとき（＝一覧を操作しているとき）のキーボード操作：
+        // Enter: 開く / ↑↓: 行移動 / Ctrl+C: 選択ファイルをコピー
+        if ctx.memory(|memory| memory.focused()).is_none() {
+            let (list_enter, arrow_up, arrow_down, shift, copy_pressed) = ctx.input(|input| {
+                let has_ime = input
                     .events
                     .iter()
-                    .any(|event| matches!(event, egui::Event::Ime(_)))
-        });
-        if list_enter_pressed && ctx.memory(|memory| memory.focused()).is_none() {
-            let msg = self.active_tab().open_selected();
-            self.show_toast_opt(msg);
+                    .any(|event| matches!(event, egui::Event::Ime(_)));
+                let copy = input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Copy))
+                    || (input.modifiers.command && input.key_pressed(egui::Key::C));
+                (
+                    !has_ime && input.key_pressed(egui::Key::Enter),
+                    !has_ime && input.key_pressed(egui::Key::ArrowUp),
+                    !has_ime && input.key_pressed(egui::Key::ArrowDown),
+                    input.modifiers.shift,
+                    !has_ime && copy,
+                )
+            });
+
+            if arrow_up {
+                self.active_tab().move_selection(-1, shift);
+            } else if arrow_down {
+                self.active_tab().move_selection(1, shift);
+            } else if copy_pressed {
+                let paths = self.active_tab().visible_selected_paths();
+                if !paths.is_empty() {
+                    self.copy_files_to_clipboard(&paths);
+                }
+            } else if list_enter {
+                let msg = self.active_tab().open_selected();
+                self.show_toast_opt(msg);
+            }
         }
 
         // フレーム描画が終わってからドラッグを開始する。DoDragDrop は独自の
