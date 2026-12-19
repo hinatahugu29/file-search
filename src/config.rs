@@ -88,6 +88,68 @@ impl DateFilter {
     }
 }
 
+/// 拡張子の用途グループプリセット。サマリー行右端のドロップダウンで切り替える。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExtPreset {
+    #[default]
+    All, // すべて
+    Pdf,        // PDF
+    Excel,      // Excel / CSV
+    Word,       // Word
+    PowerPoint, // PowerPoint
+    Image,      // 画像
+    Text,       // テキスト・設定ファイル
+}
+
+impl ExtPreset {
+    pub const ALL_VARIANTS: [ExtPreset; 7] = [
+        ExtPreset::All,
+        ExtPreset::Pdf,
+        ExtPreset::Excel,
+        ExtPreset::Word,
+        ExtPreset::PowerPoint,
+        ExtPreset::Image,
+        ExtPreset::Text,
+    ];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            ExtPreset::All => "すべて",
+            ExtPreset::Pdf => "PDF",
+            ExtPreset::Excel => "Excel",
+            ExtPreset::Word => "Word",
+            ExtPreset::PowerPoint => "PowerPoint",
+            ExtPreset::Image => "画像",
+            ExtPreset::Text => "テキスト",
+        }
+    }
+
+    pub fn extensions(&self) -> &'static [&'static str] {
+        match self {
+            ExtPreset::All => &[],
+            ExtPreset::Pdf => &["pdf"],
+            ExtPreset::Excel => &["xlsx", "xlsm", "xls", "xlsb", "csv"],
+            ExtPreset::Word => &["docx", "doc"],
+            ExtPreset::PowerPoint => &["pptx", "ppt"],
+            ExtPreset::Image => &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico"],
+            ExtPreset::Text => &["txt", "md", "log", "json", "yaml", "yml", "toml", "xml"],
+        }
+    }
+
+    pub fn accepts(&self, name_lower: &str, is_dir: bool) -> bool {
+        if *self == ExtPreset::All {
+            return true;
+        }
+        if is_dir {
+            return false;
+        }
+        let Some((_, ext)) = name_lower.rsplit_once('.') else {
+            return false;
+        };
+        self.extensions().contains(&ext)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Bookmark {
     pub name: String,

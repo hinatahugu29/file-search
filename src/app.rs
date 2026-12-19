@@ -1,4 +1,4 @@
-use crate::config::{AppConfig, DateFilter, KindFilter, SortMode};
+use crate::config::{AppConfig, DateFilter, ExtPreset, KindFilter, SortMode};
 use crate::entry::FileEntry;
 use crate::font::setup_japanese_fonts;
 use crate::query::find_highlight_ranges;
@@ -714,9 +714,52 @@ impl eframe::App for FileSearchApp {
                     );
                 }
 
-                // 右端：更新日時の期間フィルタ（ドロップダウン）
+                // 右端：形式（拡張子プリセット）＆更新日時の期間フィルタ
                 let mut next_date_filter: Option<DateFilter> = None;
+                let mut next_ext_preset: Option<ExtPreset> = None;
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // 1. 形式（拡張子プリセット）
+                    let current_ext = tab.ext_preset;
+                    if current_ext != ExtPreset::All
+                        && ui
+                            .small_button("✕")
+                            .on_hover_text("形式フィルタを解除（すべて表示）")
+                            .clicked()
+                    {
+                        next_ext_preset = Some(ExtPreset::All);
+                    }
+
+                    let ext_selected_text = if current_ext == ExtPreset::All {
+                        RichText::new(current_ext.label())
+                    } else {
+                        RichText::new(current_ext.label())
+                            .strong()
+                            .color(Color32::from_rgb(130, 200, 255))
+                    };
+
+                    let mut selected_ext = current_ext;
+                    egui::ComboBox::from_id_source(("ext_preset", tab.id))
+                        .selected_text(ext_selected_text)
+                        .width(88.0)
+                        .show_ui(ui, |ui| {
+                            for variant in ExtPreset::ALL_VARIANTS {
+                                ui.selectable_value(&mut selected_ext, variant, variant.label());
+                            }
+                        });
+                    if selected_ext != current_ext {
+                        next_ext_preset = Some(selected_ext);
+                    }
+
+                    let ext_label_color = if current_ext == ExtPreset::All {
+                        Color32::LIGHT_GRAY
+                    } else {
+                        Color32::from_rgb(130, 200, 255)
+                    };
+                    ui.label(RichText::new("📎 形式:").size(12.0).color(ext_label_color));
+
+                    ui.add_space(6.0);
+
+                    // 2. 更新日時の期間フィルタ
                     let current_date = tab.date_filter;
                     if current_date != DateFilter::All
                         && ui
@@ -758,6 +801,9 @@ impl eframe::App for FileSearchApp {
 
                 if let Some(date_filter) = next_date_filter {
                     tab.set_date_filter(date_filter);
+                }
+                if let Some(ext_preset) = next_ext_preset {
+                    tab.set_ext_preset(ext_preset);
                 }
             });
 

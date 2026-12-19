@@ -1,4 +1,4 @@
-use crate::config::{DateFilter, KindFilter, SortMode};
+use crate::config::{DateFilter, ExtPreset, KindFilter, SortMode};
 use crate::entry::FileEntry;
 use rayon::prelude::*;
 use std::cmp::Ordering;
@@ -9,10 +9,27 @@ use std::time::SystemTime;
 pub enum MatchToken {
     Contains(String),
     NotContains(String),
+    Ext(String),
+    NotExt(String),
 }
 
 impl MatchToken {
-    pub fn matches(&self, name_lower: &str, path_lower: &str, search_in_path: bool) -> bool {
+    fn has_extension(name_lower: &str, is_dir: bool, expected_ext: &str) -> bool {
+        if is_dir {
+            return false;
+        }
+        name_lower
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext == expected_ext)
+    }
+
+    pub fn matches(
+        &self,
+        name_lower: &str,
+        path_lower: &str,
+        is_dir: bool,
+        search_in_path: bool,
+    ) -> bool {
         match self {
             MatchToken::Contains(term) => {
                 if term.contains('\\') || term.contains('/') {
@@ -34,6 +51,8 @@ impl MatchToken {
                     !name_lower.contains(term)
                 }
             }
+            MatchToken::Ext(ext) => Self::has_extension(name_lower, is_dir, ext),
+            MatchToken::NotExt(ext) => !Self::has_extension(name_lower, is_dir, ext),
         }
     }
 }
@@ -44,23 +63,31 @@ pub struct OrClause {
 }
 
 impl OrClause {
-    pub fn matches(&self, name_lower: &str, path_lower: &str, search_in_path: bool) -> bool {
+    pub fn matches(
+        &self,
+        name_lower: &str,
+        path_lower: &str,
+        is_dir: bool,
+        search_in_path: bool,
+    ) -> bool {
         if self.tokens.is_empty() {
             return true;
         }
         let has_positive = self
             .tokens
             .iter()
-            .any(|t| matches!(t, MatchToken::Contains(_)));
+            .any(|t| matches!(t, MatchToken::Contains(_) | MatchToken::Ext(_)));
         if has_positive {
             self.tokens.iter().any(|t| match t {
-                MatchToken::Contains(_) => t.matches(name_lower, path_lower, search_in_path),
-                MatchToken::NotContains(_) => false,
+                MatchToken::Contains(_) | MatchToken::Ext(_) => {
+                    t.matches(name_lower, path_lower, is_dir, search_in_path)
+                }
+                MatchToken::NotContains(_) | MatchToken::NotExt(_) => false,
             })
         } else {
             self.tokens
                 .iter()
-                .all(|t| t.matches(name_lower, path_lower, search_in_path))
+                .all(|t| t.matches(name_lower, path_lower, is_dir, search_in_path))
         }
     }
 }
@@ -73,6 +100,8 @@ pub struct SearchQuery {
     pub kind: KindFilter,
     /// 更新日時の期間フィルタ。UI ドロップダウンから設定する。
     pub date_filter: DateFilter,
+    /// 拡張子プリセット。UI ドロップダウンから設定する。
+    pub ext_preset: ExtPreset,
     /// 親フォルダ名を含むフルパスを検索対象にするか。false なら名前のみ照合（/ や \ を含む語は例外）。
     pub search_in_path: bool,
 }
@@ -87,6 +116,7 @@ impl SearchQuery {
                 and_clauses: Vec::new(),
                 kind: KindFilter::default(),
                 date_filter: DateFilter::default(),
+                ext_preset: ExtPreset::default(),
                 search_in_path: false,
             };
         }
@@ -95,10 +125,20 @@ impl SearchQuery {
         for part in normalized.split_whitespace() {
             let mut or_tokens = Vec::new();
 
-            let or_parts: Vec<&str> = if part.contains('|') {
-                part.split('|').collect()
+            // `ext:pdf|xlsx` や `!ext:tmp|bak` のように先頭に ext: が付く省略形にも対応する
+            let (clause_neg_ext, clause_ext, effective_part) =
+                if let Some(rest) = part.strip_prefix("!ext:").or_else(|| part.strip_prefix("-ext:")) {
+                    (true, false, rest)
+                } else if let Some(rest) = part.strip_prefix("ext:") {
+                    (false, true, rest)
+                } else {
+                    (false, false, part)
+                };
+
+            let or_parts: Vec<&str> = if effective_part.contains('|') {
+                effective_part.split('|').collect()
             } else {
-                vec![part]
+                vec![effective_part]
             };
 
             for item in or_parts {
@@ -107,7 +147,31 @@ impl SearchQuery {
                     continue;
                 }
 
-                if let Some(stripped) = item.strip_prefix('!').or_else(|| item.strip_prefix('-')) {
+                if clause_neg_ext {
+                    let ext = item.trim_start_matches('.');
+                    if !ext.is_empty() {
+                        or_tokens.push(MatchToken::NotExt(ext.to_string()));
+                    }
+                } else if clause_ext {
+                    let ext = item.strip_prefix("ext:").unwrap_or(item).trim_start_matches('.');
+                    if !ext.is_empty() {
+                        or_tokens.push(MatchToken::Ext(ext.to_string()));
+                    }
+                } else if let Some(stripped) =
+                    item.strip_prefix("!ext:").or_else(|| item.strip_prefix("-ext:"))
+                {
+                    let ext = stripped.trim_start_matches('.');
+                    if !ext.is_empty() {
+                        or_tokens.push(MatchToken::NotExt(ext.to_string()));
+                    }
+                } else if let Some(stripped) = item.strip_prefix("ext:") {
+                    let ext = stripped.trim_start_matches('.');
+                    if !ext.is_empty() {
+                        or_tokens.push(MatchToken::Ext(ext.to_string()));
+                    }
+                } else if let Some(stripped) =
+                    item.strip_prefix('!').or_else(|| item.strip_prefix('-'))
+                {
                     if !stripped.is_empty() {
                         or_tokens.push(MatchToken::NotContains(stripped.to_string()));
                     }
@@ -126,6 +190,7 @@ impl SearchQuery {
             and_clauses,
             kind: KindFilter::default(),
             date_filter: DateFilter::default(),
+            ext_preset: ExtPreset::default(),
             search_in_path: false,
         }
     }
@@ -135,6 +200,7 @@ impl SearchQuery {
         self.and_clauses.is_empty()
             && self.kind == KindFilter::Both
             && self.date_filter == DateFilter::All
+            && self.ext_preset == ExtPreset::All
     }
 
     #[cfg(test)]
@@ -147,6 +213,9 @@ impl SearchQuery {
         if !self.kind.accepts(entry.is_dir) {
             return false;
         }
+        if !self.ext_preset.accepts(&entry.name_lower, entry.is_dir) {
+            return false;
+        }
         if let Some(min_time) = cutoff {
             match entry.modified {
                 Some(mtime) if mtime >= min_time => {}
@@ -157,7 +226,12 @@ impl SearchQuery {
             return true;
         }
         self.and_clauses.iter().all(|clause| {
-            clause.matches(&entry.name_lower, &entry.path_lower, self.search_in_path)
+            clause.matches(
+                &entry.name_lower,
+                &entry.path_lower,
+                entry.is_dir,
+                self.search_in_path,
+            )
         })
     }
     /// 検索語のうちハイライト表示すべき正のマッチ語（Contains）を返す
@@ -544,5 +618,61 @@ mod tests {
         let overlap_ranges = find_highlight_ranges(text, &overlap_terms);
         let overlap_slices: Vec<&str> = overlap_ranges.iter().map(|&(s, e)| &text[s..e]).collect();
         assert_eq!(overlap_slices, vec!["設計書"]);
+    }
+
+    #[test]
+    fn test_ext_preset_and_ext_query_syntax() {
+        let pdf = FileEntry::new(
+            "report.pdf".to_string(),
+            "C:\\Docs\\report.pdf".to_string(),
+            false,
+            10,
+            None,
+        );
+        let pdf_named_txt = FileEntry::new(
+            "pdf_memo.txt".to_string(),
+            "C:\\Docs\\pdf_memo.txt".to_string(),
+            false,
+            10,
+            None,
+        );
+        let excel = FileEntry::new(
+            "budget.xlsx".to_string(),
+            "C:\\Docs\\budget.xlsx".to_string(),
+            false,
+            10,
+            None,
+        );
+        let dir = FileEntry::new(
+            "notes.pdf".to_string(),
+            "C:\\Docs\\notes.pdf".to_string(),
+            true,
+            0,
+            None,
+        );
+
+        // ext:pdf は拡張子完全一致で、pdf_memo.txt やフォルダにはマッチしない
+        let q_ext = SearchQuery::parse("ext:pdf");
+        assert!(q_ext.matches(&pdf));
+        assert!(!q_ext.matches(&pdf_named_txt));
+        assert!(!q_ext.matches(&dir));
+
+        // ext:pdf|xlsx の OR 指定
+        let q_ext_or = SearchQuery::parse("ext:pdf|xlsx");
+        assert!(q_ext_or.matches(&pdf));
+        assert!(q_ext_or.matches(&excel));
+        assert!(!q_ext_or.matches(&pdf_named_txt));
+
+        // !ext:txt による除外
+        let q_not_ext = SearchQuery::parse("!ext:txt");
+        assert!(q_not_ext.matches(&pdf));
+        assert!(!q_not_ext.matches(&pdf_named_txt));
+
+        // ExtPreset::Excel の確認
+        let mut q_preset = SearchQuery::parse("");
+        q_preset.ext_preset = ExtPreset::Excel;
+        assert!(q_preset.matches(&excel));
+        assert!(!q_preset.matches(&pdf));
+        assert!(!q_preset.matches(&dir));
     }
 }

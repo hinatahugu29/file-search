@@ -3,7 +3,7 @@
 //! 「再検索を減らす」ため、タブを切り替えても cached_entries/filtered_indices は
 //! 保持されたままになり、再スキャン・再検索は発生しない。
 
-use crate::config::{AppConfig, DateFilter, KindFilter, SortMode};
+use crate::config::{AppConfig, DateFilter, ExtPreset, KindFilter, SortMode};
 use crate::entry::FileEntry;
 use crate::query::SearchQuery;
 use crate::scanner::{new_scan_thread_pool, start_scan, ScanControl, ScanMessage};
@@ -49,6 +49,7 @@ pub struct TabState {
     pub sort_mode: SortMode,
     pub kind_filter: KindFilter,
     pub date_filter: DateFilter,
+    pub ext_preset: ExtPreset,
     pub search_in_path: bool,
 
     // キャッシュデータ（全件）
@@ -110,6 +111,7 @@ impl TabState {
             sort_mode,
             kind_filter,
             date_filter: DateFilter::All,
+            ext_preset: ExtPreset::All,
             search_in_path,
             cached_entries: Vec::new(),
             filtered_indices: Vec::new(),
@@ -322,6 +324,7 @@ impl TabState {
         self.parsed_query = SearchQuery::parse(&self.query_text);
         self.parsed_query.kind = self.kind_filter;
         self.parsed_query.date_filter = self.date_filter;
+        self.parsed_query.ext_preset = self.ext_preset;
         self.parsed_query.search_in_path = self.search_in_path;
         self.is_dirty = true;
         self.force_results_update = true;
@@ -343,6 +346,16 @@ impl TabState {
         }
         self.date_filter = date_filter;
         self.parsed_query.date_filter = date_filter;
+        self.is_dirty = true;
+        self.force_results_update = true;
+    }
+
+    pub fn set_ext_preset(&mut self, ext_preset: ExtPreset) {
+        if self.ext_preset == ext_preset {
+            return;
+        }
+        self.ext_preset = ext_preset;
+        self.parsed_query.ext_preset = ext_preset;
         self.is_dirty = true;
         self.force_results_update = true;
     }
