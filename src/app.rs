@@ -1,6 +1,7 @@
 use crate::config::{AppConfig, DateFilter, KindFilter, SortMode};
 use crate::entry::FileEntry;
 use crate::font::setup_japanese_fonts;
+use crate::query::find_highlight_ranges;
 use crate::tab::{ScanStatus, TabEvent, TabState};
 use eframe::egui::{self, Color32, RichText, ScrollArea, Sense};
 use std::path::Path;
@@ -1020,17 +1021,62 @@ impl eframe::App for FileSearchApp {
                 action
             }
 
+            // 検索キーワードの一致部分をハイライトした LayoutJob を生成する
+            fn build_highlighted_job(
+                text: &str,
+                terms: &[String],
+                base_color: Color32,
+                font_id: egui::FontId,
+            ) -> egui::text::LayoutJob {
+                let mut job = egui::text::LayoutJob::default();
+                let normal_format = egui::TextFormat {
+                    font_id: font_id.clone(),
+                    color: base_color,
+                    ..Default::default()
+                };
+                let ranges = find_highlight_ranges(text, terms);
+                if ranges.is_empty() {
+                    job.append(text, 0.0, normal_format);
+                    return job;
+                }
+
+                let highlight_format = egui::TextFormat {
+                    font_id,
+                    color: Color32::from_rgb(255, 240, 150),
+                    background: Color32::from_rgba_unmultiplied(230, 170, 40, 80),
+                    ..Default::default()
+                };
+
+                let mut cursor = 0;
+                for (start, end) in ranges {
+                    if start > cursor {
+                        job.append(&text[cursor..start], 0.0, normal_format.clone());
+                    }
+                    job.append(&text[start..end], 0.0, highlight_format.clone());
+                    cursor = end;
+                }
+                if cursor < text.len() {
+                    job.append(&text[cursor..], 0.0, normal_format);
+                }
+                job
+            }
+
             // クリック＆ドラッグを単一レスポンスで確実に判定・処理する選択可能ラベル
             fn selectable_item_with_drag(
                 ui: &mut egui::Ui,
                 selected: bool,
-                text: RichText,
+                text: impl Into<egui::WidgetText>,
             ) -> egui::Response {
                 let button_padding = ui.spacing().button_padding;
                 let total_extra = button_padding + button_padding;
                 let wrap_width = (ui.available_width() - total_extra.x).max(0.0);
                 let widget_text: egui::WidgetText = text.into();
-                let galley = widget_text.into_galley(ui, None, wrap_width, egui::TextStyle::Button);
+                let galley = widget_text.into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Truncate),
+                    wrap_width,
+                    egui::TextStyle::Button,
+                );
 
                 let mut desired_size = total_extra + galley.size();
                 desired_size.y = desired_size.y.max(ui.spacing().interact_size.y);
@@ -1064,6 +1110,11 @@ impl eframe::App for FileSearchApp {
             // ドラッグ開始はフレーム描画中に実行しない（DoDragDrop がブロッキングのため）。
             // 対象パスだけ記録し、フレーム終了後にまとめて開始する。
             let mut pending_drag: Option<Vec<String>> = None;
+            let highlight_terms = tab.parsed_query.highlight_terms();
+            let highlight_path = tab.search_in_path
+                || highlight_terms.iter().any(|t| t.contains('\\'));
+            let name_font_id = egui::TextStyle::Button.resolve(ui.style());
+            let path_font_id = egui::FontId::proportional(12.0);
             let selected_paths = &tab.selected_paths;
             // 表示順を保った選択一覧。まとめて操作するときの対象になる。
             let visible_selected: Vec<&str> = tab
@@ -1156,18 +1207,30 @@ impl eframe::App for FileSearchApp {
                                                             egui::Align::Center,
                                                         ),
                                                         |ui| {
+                                                            let name_color = if entry.is_dir {
+                                                                Color32::from_rgb(255, 215, 100)
+                                                            } else {
+                                                                Color32::WHITE
+                                                            };
+                                                            let name_text: egui::WidgetText =
+                                                                if highlight_terms.is_empty() {
+                                                                    RichText::new(&entry.file_name)
+                                                                        .strong()
+                                                                        .color(name_color)
+                                                                        .into()
+                                                                } else {
+                                                                    build_highlighted_job(
+                                                                        &entry.file_name,
+                                                                        &highlight_terms,
+                                                                        name_color,
+                                                                        name_font_id.clone(),
+                                                                    )
+                                                                    .into()
+                                                                };
                                                             let name_label = selectable_item_with_drag(
                                                                 ui,
                                                                 is_selected,
-                                                                RichText::new(&entry.file_name)
-                                                                    .strong()
-                                                                    .color(if entry.is_dir {
-                                                                        Color32::from_rgb(
-                                                                            255, 215, 100,
-                                                                        )
-                                                                    } else {
-                                                                        Color32::WHITE
-                                                                    }),
+                                                                name_text,
                                                             );
 
                                                             if name_label.drag_started() {
@@ -1226,15 +1289,27 @@ impl eframe::App for FileSearchApp {
                                     );
 
                                     // ===== 右ペイン：パス（ファイル名を除いたフォルダパス）=====
+                                    let path_color = Color32::from_rgb(165, 175, 190);
+                                    let path_widget_text: egui::WidgetText =
+                                        if highlight_path && !highlight_terms.is_empty() {
+                                            build_highlighted_job(
+                                                &folder_path,
+                                                &highlight_terms,
+                                                path_color,
+                                                path_font_id.clone(),
+                                            )
+                                            .into()
+                                        } else {
+                                            RichText::new(&folder_path)
+                                                .size(12.0)
+                                                .color(path_color)
+                                                .into()
+                                        };
                                     let path_label = ui
                                         .add(
-                                            egui::Label::new(
-                                                RichText::new(&folder_path)
-                                                    .size(12.0)
-                                                    .color(Color32::from_rgb(165, 175, 190)),
-                                            )
-                                            .truncate()
-                                            .sense(Sense::click_and_drag()),
+                                            egui::Label::new(path_widget_text)
+                                                .truncate()
+                                                .sense(Sense::click_and_drag()),
                                         )
                                         .on_hover_text(&entry.path);
 

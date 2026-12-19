@@ -160,6 +160,80 @@ impl SearchQuery {
             clause.matches(&entry.name_lower, &entry.path_lower, self.search_in_path)
         })
     }
+    /// 検索語のうちハイライト表示すべき正のマッチ語（Contains）を返す
+    pub fn highlight_terms(&self) -> Vec<String> {
+        let mut terms = Vec::new();
+        for clause in &self.and_clauses {
+            for token in &clause.tokens {
+                if let MatchToken::Contains(term) = token {
+                    if !term.is_empty() {
+                        terms.push(term.replace('/', "\\"));
+                    }
+                }
+            }
+        }
+        terms
+    }
+}
+
+/// 対象文字列 `text` の中から `terms`（小文字正規化済み）に大文字小文字無視で一致する
+/// UTF-8 バイト範囲のリスト（ソート・重複マージ済み）を返す。
+pub fn find_highlight_ranges(text: &str, terms: &[String]) -> Vec<(usize, usize)> {
+    if text.is_empty() || terms.is_empty() {
+        return Vec::new();
+    }
+
+    // 元文字列のバイト境界を壊さないよう、小文字化後の1文字ごとに元のバイト区間を対応付ける。
+    let mut lower_chars: Vec<(char, usize, usize)> = Vec::with_capacity(text.len());
+    for (byte_start, ch) in text.char_indices() {
+        let byte_end = byte_start + ch.len_utf8();
+        for lower_ch in ch.to_lowercase() {
+            lower_chars.push((lower_ch, byte_start, byte_end));
+        }
+    }
+
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for term in terms {
+        let needle: Vec<char> = term.chars().collect();
+        if needle.is_empty() || needle.len() > lower_chars.len() {
+            continue;
+        }
+        let max_start = lower_chars.len() - needle.len();
+        let mut i = 0;
+        while i <= max_start {
+            let matched = needle
+                .iter()
+                .enumerate()
+                .all(|(offset, &nc)| lower_chars[i + offset].0 == nc);
+            if matched {
+                let start_byte = lower_chars[i].1;
+                let end_byte = lower_chars[i + needle.len() - 1].2;
+                ranges.push((start_byte, end_byte));
+                i += needle.len();
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    if ranges.is_empty() {
+        return ranges;
+    }
+
+    ranges.sort_unstable_by_key(|&(start, end)| (start, end));
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        if let Some(last) = merged.last_mut() {
+            if start <= last.1 {
+                if end > last.1 {
+                    last.1 = end;
+                }
+                continue;
+            }
+        }
+        merged.push((start, end));
+    }
+    merged
 }
 
 /// Rayonによる高速並列検索 ＋ 指定ソートモード適用済みインデックス配列と総ヒット件数を返す
@@ -452,5 +526,23 @@ mod tests {
         q.date_filter = DateFilter::LastYear;
         assert!(q.matches(&ten_days_ago));
         assert!(!q.matches(&two_years_ago));
+    }
+
+    #[test]
+    fn test_find_highlight_ranges_case_insensitive_and_japanese() {
+        let q = SearchQuery::parse("Rust　設計 !除外");
+        let terms = q.highlight_terms();
+        assert_eq!(terms, vec!["rust".to_string(), "設計".to_string()]);
+
+        let text = "2026_RUST_基本設計書.pdf";
+        let ranges = find_highlight_ranges(text, &terms);
+        let slices: Vec<&str> = ranges.iter().map(|&(s, e)| &text[s..e]).collect();
+        assert_eq!(slices, vec!["RUST", "設計"]);
+
+        // 重複する語が綺麗にマージされること
+        let overlap_terms = vec!["設計".to_string(), "計書".to_string()];
+        let overlap_ranges = find_highlight_ranges(text, &overlap_terms);
+        let overlap_slices: Vec<&str> = overlap_ranges.iter().map(|&(s, e)| &text[s..e]).collect();
+        assert_eq!(overlap_slices, vec!["設計書"]);
     }
 }
