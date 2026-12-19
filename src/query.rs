@@ -162,15 +162,15 @@ impl SearchQuery {
     }
 }
 
-/// Rayonによる高速並列検索 ＋ 指定ソートモード適用済みインデックス配列を返す
+/// Rayonによる高速並列検索 ＋ 指定ソートモード適用済みインデックス配列と総ヒット件数を返す
 pub fn filter_indices_parallel(
     entries: &[Arc<FileEntry>],
     query: &SearchQuery,
     sort_mode: SortMode,
     limit: usize,
-) -> Vec<usize> {
+) -> (Vec<usize>, usize) {
     if entries.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
 
     let cutoff = query.date_filter.cutoff_time(SystemTime::now());
@@ -183,6 +183,8 @@ pub fn filter_indices_parallel(
             .filter(|&i| query.matches_with_cutoff(&entries[i], cutoff))
             .collect()
     };
+
+    let total_matches = matched_indices.len();
 
     // 全ヒットをソートしてから切り詰めず、先に上位 limit 件だけを選ぶ。
     // 大量ヒット時の計算量を O(n log n) から概ね O(n + limit log limit) に抑える。
@@ -237,7 +239,7 @@ pub fn filter_indices_parallel(
         }
     }
 
-    matched_indices
+    (matched_indices, total_matches)
 }
 
 fn sort_top_indices<F>(indices: &mut Vec<usize>, limit: usize, mut compare: F)
@@ -300,11 +302,13 @@ mod tests {
         let q = SearchQuery::parse("");
 
         // 日付降順 (zebraが最初)
-        let res_date = filter_indices_parallel(&list, &q, SortMode::DateDesc, 10);
+        let (res_date, total_date) = filter_indices_parallel(&list, &q, SortMode::DateDesc, 10);
+        assert_eq!(total_date, 2);
         assert_eq!(res_date[0], 1);
 
         // 名前昇順 (alphaが最初)
-        let res_name = filter_indices_parallel(&list, &q, SortMode::NameAsc, 10);
+        let (res_name, total_name) = filter_indices_parallel(&list, &q, SortMode::NameAsc, 10);
+        assert_eq!(total_name, 2);
         assert_eq!(res_name[0], 0);
     }
 
@@ -327,31 +331,34 @@ mod tests {
             .collect();
         let query = SearchQuery::parse("");
 
-        let name_asc = filter_indices_parallel(&list, &query, SortMode::NameAsc, 3);
+        let (name_asc, total) = filter_indices_parallel(&list, &query, SortMode::NameAsc, 3);
+        assert_eq!(total, 5);
         let name_asc_values: Vec<&str> = name_asc
             .iter()
             .map(|&index| list[index].file_name.as_str())
             .collect();
         assert_eq!(name_asc_values, ["alpha.txt", "bravo.txt", "charlie.txt"]);
 
-        let name_desc = filter_indices_parallel(&list, &query, SortMode::NameDesc, 3);
+        let (name_desc, total_desc) = filter_indices_parallel(&list, &query, SortMode::NameDesc, 3);
+        assert_eq!(total_desc, 5);
         let name_desc_values: Vec<&str> = name_desc
             .iter()
             .map(|&index| list[index].file_name.as_str())
             .collect();
         assert_eq!(name_desc_values, ["echo.txt", "delta.txt", "charlie.txt"]);
 
-        let date_desc = filter_indices_parallel(&list, &query, SortMode::DateDesc, 2);
+        let (date_desc, _) = filter_indices_parallel(&list, &query, SortMode::DateDesc, 2);
         assert_eq!(date_desc, [0, 1]);
 
-        let date_asc = filter_indices_parallel(&list, &query, SortMode::DateAsc, 2);
+        let (date_asc, _) = filter_indices_parallel(&list, &query, SortMode::DateAsc, 2);
         assert_eq!(date_asc, [4, 3]);
 
-        let path_asc = filter_indices_parallel(&list, &query, SortMode::PathAsc, 2);
+        let (path_asc, _) = filter_indices_parallel(&list, &query, SortMode::PathAsc, 2);
         assert_eq!(path_asc, [4, 3]);
 
-        let empty = filter_indices_parallel(&list, &query, SortMode::NameAsc, 0);
+        let (empty, total_empty) = filter_indices_parallel(&list, &query, SortMode::NameAsc, 0);
         assert!(empty.is_empty());
+        assert_eq!(total_empty, 5);
     }
 
     #[test]

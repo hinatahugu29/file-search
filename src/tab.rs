@@ -55,6 +55,8 @@ pub struct TabState {
     pub cached_entries: Vec<Arc<FileEntry>>,
     // 検索結果インデックス（クエリ/ソート変更時・データ到着時のみ計算）
     pub filtered_indices: Vec<usize>,
+    // 表示上限（max_results）による切り詰め前の総ヒット件数
+    pub total_hit_count: usize,
     is_dirty: bool,
     force_results_update: bool,
     last_results_update_at: Instant,
@@ -111,6 +113,7 @@ impl TabState {
             search_in_path,
             cached_entries: Vec::new(),
             filtered_indices: Vec::new(),
+            total_hit_count: 0,
             is_dirty: false,
             force_results_update: false,
             last_results_update_at: Instant::now(),
@@ -172,6 +175,7 @@ impl TabState {
         self.last_scan_duration_ms = None;
         self.cached_entries.clear();
         self.filtered_indices.clear();
+        self.total_hit_count = 0;
         self.selected_path = None;
         self.selected_paths.clear();
         self.search_worker.reset();
@@ -308,6 +312,7 @@ impl TabState {
         while let Ok(result) = self.search_worker.try_recv() {
             if result.request_id == self.latest_search_request_id {
                 self.filtered_indices = result.indices;
+                self.total_hit_count = result.total_matches;
             }
         }
     }

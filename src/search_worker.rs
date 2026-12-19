@@ -19,6 +19,7 @@ enum SearchCommand {
 pub struct SearchResult {
     pub request_id: u64,
     pub indices: Vec<usize>,
+    pub total_matches: usize,
 }
 
 pub struct SearchWorker {
@@ -54,13 +55,14 @@ impl SearchWorker {
                 }
 
                 if let Some((request_id, query, sort_mode, limit)) = pending_search {
-                    let indices = thread_pool
+                    let (indices, total_matches) = thread_pool
                         .install(|| filter_indices_parallel(&entries, &query, sort_mode, limit));
 
                     if result_tx
                         .send(SearchResult {
                             request_id,
                             indices,
+                            total_matches,
                         })
                         .is_err()
                     {

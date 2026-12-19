@@ -684,10 +684,17 @@ impl eframe::App for FileSearchApp {
                     ScanStatus::Idle => Color32::from_rgb(130, 170, 255),
                 };
 
-                let count_text = format!(
-                    "{} ヒット件数: {} 件 / 読込済: {} 件",
-                    status_prefix, hit_count, total_count
-                );
+                let count_text = if tab.total_hit_count > hit_count {
+                    format!(
+                        "{} 表示: {} / ヒット: {} 件 (読込済: {} 件)",
+                        status_prefix, hit_count, tab.total_hit_count, total_count
+                    )
+                } else {
+                    format!(
+                        "{} ヒット件数: {} 件 / 読込済: {} 件",
+                        status_prefix, hit_count, total_count
+                    )
+                };
                 ui.label(RichText::new(count_text).strong().color(status_color));
 
                 if tab.selected_paths.len() > 1 {
