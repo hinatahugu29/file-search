@@ -735,13 +735,13 @@
         <tbody>
           <tr>
             <td><strong>タブバー</strong></td>
-            <td>タブ一覧、「✕」で閉じる、「＋」で新規タブ</td>
-            <td>タブごとに検索対象フォルダ・検索結果・選択状態・ソート・種別フィルタが独立しています。走査中のタブには「⚡」マークが付きます。</td>
+            <td>タブ一覧、「✕」で閉じる、「＋」で新規タブ、「⚙ 除外」設定</td>
+            <td>タブごとに検索対象フォルダ・検索結果・選択状態・ソート・各種フィルタが独立しています。走査中のタブには「⚡」マークが付きます。右端の「⚙ 除外」ボタンから除外フォルダ設定を開けます。</td>
           </tr>
           <tr>
             <td><strong>上部操作バー</strong></td>
-            <td>フォルダ入力、参照、お気に入り、スキャン制御、検索バー、種別フィルタ</td>
-            <td>検索対象となる親ディレクトリの指定とキーワード入力を行うメインコントロールです（現在アクティブなタブに対して操作します）。検索バーの右には「📁 フォルダのみ / 📄 ファイルのみ / 🗂 両方」の種別フィルタが並びます。</td>
+            <td>フォルダ入力、参照、お気に入り、スキャン制御、検索バー、「パスも検索」</td>
+            <td>検索対象となる親ディレクトリの指定とキーワード入力を行うメインコントロールです。検索バー右端の「パスも検索」チェックボックスで、名前のみ検索とフルパス検索を切り替えられます。</td>
           </tr>
           <tr>
             <td><strong>左サイドバー</strong></td>
@@ -780,17 +780,17 @@
         <tbody>
           <tr>
             <td><strong>新しいタブを開く</strong></td>
-            <td>タブバー右端の「＋」をクリック、または <code>Ctrl+T</code></td>
-            <td>現在のタブの検索対象フォルダを引き継いだ状態で開きます。</td>
+            <td>タブバーの「＋」をクリック、<code>Ctrl+T</code>、またはサイドバー項目を中クリック／右クリック</td>
+            <td>「＋」や <code>Ctrl+T</code> では現在のフォルダを引き継ぎ、サイドバーや結果テーブルのフォルダ右クリックからは指定フォルダを直接新しいタブで開けます。</td>
           </tr>
           <tr>
             <td><strong>タブを閉じる</strong></td>
-            <td>タブの「✕」をクリック、または <code>Ctrl+W</code></td>
-            <td>最後の1枚のタブは閉じられません。</td>
+            <td>タブの「✕」をクリック、タブを中クリック、または <code>Ctrl+W</code></td>
+            <td>最後の1枚のタブは閉じられません。一時停止中のタブを閉じてもスキャンスレッドは安全に終了されます。</td>
           </tr>
           <tr>
             <td><strong>タブを切り替える</strong></td>
-            <td>タブをクリック</td>
+            <td>タブをクリック、<code>Ctrl+Tab</code> / <code>Ctrl+Shift+Tab</code>、または <code>Ctrl+1〜9</code></td>
             <td>切り替えても検索結果・スキャン進捗はそのまま保持され、再スキャンは発生しません。</td>
           </tr>
         </tbody>
@@ -799,16 +799,16 @@
       <div class="callout callout-tip">
         <span class="callout-icon">💡</span>
         <div class="callout-content">
-          <strong>複数タブは同時にスキャンされます</strong><br>
-          タブを切り替えなくても、他タブのスキャンはバックグラウンドで並行して進みます（走査中のタブには「⚡」マークが表示されます）。ただし走査用スレッドはアプリ全体で共有しているため、同時に多数のタブを大量スキャンすると、CPU・ディスクI/Oを取り合って個々の速度は遅くなります。
+          <strong>複数タブは独立したスレッドプールで並行スキャンされます</strong><br>
+          各タブが専用のスレッドプールを持つため、複数タブを同時スキャンしてもタブ間でワーカーを奪い合わずに並行して進みます（走査中のタブには「⚡」マークが表示されます）。
         </div>
       </div>
 
-      <div class="callout callout-warn">
-        <span class="callout-icon">⚠️</span>
+      <div class="callout callout-info">
+        <span class="callout-icon">ℹ️</span>
         <div class="callout-content">
-          <strong>タブの構成はアプリ再起動後に復元されません</strong><br>
-          お気に入り・検索履歴・最後に開いていたフォルダ（1つ分）やソート・種別フィルタ・列幅の既定値は保存されますが、開いていたタブの枚数や中身は次回起動時には引き継がれません。
+          <strong>開いていたタブ構成は次回起動時に自動復元されます</strong><br>
+          開いているタブのフォルダ一覧とアクティブなタブ位置は設定ファイルへ自動保存され、次回アプリ起動時にそのまま復元されます。
         </div>
       </div>
     </section>
@@ -898,16 +898,22 @@
             <td>指定した単語を含むファイル・パスを除外します。ノイズとなるフォルダを省く際に有効です。</td>
           </tr>
           <tr>
+            <td><strong>拡張子指定検索</strong></td>
+            <td><code>ext:</code> / <code>!ext:</code></td>
+            <td><code>ext:pdf|xlsx !ext:tmp</code></td>
+            <td>拡張子の完全一致で絞り込み（または除外）を行います。ファイル名途中の文字には誤爆せず、フォルダも除外されます。</td>
+          </tr>
+          <tr>
             <td><strong>パス指定検索</strong></td>
             <td><code>/</code> または <code>\</code> を含む単語</td>
             <td><code>src/ query</code></td>
-            <td>スラッシュまたはバックスラッシュを含む単語は、ファイル名だけでなく<strong>親フォルダパス全体</strong>を対象にマッチングします。</td>
+            <td>通常は「ファイル名・フォルダ名のみ」を検索しますが、<code>/</code> や <code>\</code> を含む単語は自動的に<strong>親フォルダパス全体</strong>を対象にマッチングします。検索バー横の「パスも検索」を ON にするとすべての単語でフルパス照合になります。</td>
           </tr>
           <tr>
             <td><strong>複合検索</strong></td>
             <td>上記すべての組み合わせ</td>
-            <td><code>report 2026 pdf|xlsx !draft</code></td>
-            <td>「report」かつ「2026」を含み、「pdf または xlsx」のいずれかであり、「draft」を含まない項目を絞り込みます。</td>
+            <td><code>report 2026 ext:pdf|xlsx !draft</code></td>
+            <td>「report」かつ「2026」を含み、拡張子が「pdf または xlsx」であり、「draft」を含まない項目を絞り込みます。ヒットしたキーワードは一覧内でハイライト表示されます。</td>
           </tr>
         </tbody>
       </table>
@@ -965,6 +971,13 @@
           <h4 style="color: #60a5fa;">🔄 最初から / 再スキャン</h4>
           <p>
             現在のキャッシュをすべて破棄し、指定フォルダを最初からクリーンに再走査します。ファイルの追加・削除があった場合に使用します。
+          </p>
+        </div>
+
+        <div class="feature-card">
+          <h4 style="color: #fbbf24;">⚙ 除外フォルダ設定</h4>
+          <p>
+            タブバー右端の「⚙ 除外」ボタンから、走査時にスキップするフォルダ名（既定: <code>.git</code>, <code>node_modules</code>, <code>target</code>）を自由に追加・削除・ON/OFF できます。大量のビルド成果物を省いて走査速度と検索精度を高めます。
           </p>
         </div>
       </div>
@@ -1034,6 +1047,46 @@
         2 件以上を選択すると、上部サマリーに「☑ N 件選択中」と表示されます。ドラッグ＆ドロップや右クリックの一括コピーは、この選択分がまとめて対象になります。
       </p>
 
+      <h3>⌨️ キーボードショートカット一覧</h3>
+      <table class="manual-table">
+        <thead>
+          <tr>
+            <th>ショートカット</th>
+            <th>動作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>Ctrl + F</code> / <code>Ctrl + L</code></td>
+            <td>検索バーへ即座にフォーカスし、入力テキストを全選択します。</td>
+          </tr>
+          <tr>
+            <td>検索欄で <code>↓</code></td>
+            <td>結果一覧の先頭行を選択し、一覧操作へフォーカスを移します。</td>
+          </tr>
+          <tr>
+            <td>一覧で <code>↑</code> / <code>↓</code>（<code>Shift</code> 併用可）</td>
+            <td>選択行を上下に移動します（画面外へ移動すると自動スクロール追従）。</td>
+          </tr>
+          <tr>
+            <td>一覧で <code>Ctrl + C</code></td>
+            <td>選択中のファイル本体をクリップボードへコピーします（エクスプローラー等へ <code>Ctrl+V</code> で貼り付け可能）。</td>
+          </tr>
+          <tr>
+            <td>一覧で <code>Enter</code></td>
+            <td>選択中の項目を既定のアプリで開きます（最大10件まで）。</td>
+          </tr>
+          <tr>
+            <td><code>Ctrl + T</code> / <code>Ctrl + W</code></td>
+            <td>新規タブを開く／現在のタブを閉じます。</td>
+          </tr>
+          <tr>
+            <td><code>Ctrl + Tab</code> / <code>Ctrl + Shift + Tab</code> / <code>Ctrl + 1〜9</code></td>
+            <td>タブを次／前へ切り替え、または番号指定で切り替えます。</td>
+          </tr>
+        </tbody>
+      </table>
+
       <h3>🖱️ マウス操作一覧</h3>
       <table class="manual-table">
         <thead>
@@ -1076,6 +1129,7 @@
               以下の専用メニューが表示されます：
               <ul style="margin-left: 16px; margin-top: 4px;">
                 <li><code>🔍 このフォルダ内を検索対象に</code>（※フォルダの場合のみ：このフォルダを親として即座に再スキャン）</li>
+                <li><code>📑 新しいタブでこのフォルダを検索</code>（※フォルダの場合のみ：新しいタブを開いてそのフォルダを走査）</li>
                 <li><code>▶ 開く</code>（既定のアプリで開く）</li>
                 <li><code>📂 エクスプローラーで表示</code>（Windowsエクスプローラーで該当ファイルを選択した状態で開く）</li>
                 <li><code>📋 フォルダのパスをコピー</code>（ファイル名を除いた置き場所のパス）</li>
@@ -1127,9 +1181,18 @@
         </div>
       </div>
 
+      <h3>📅 期間フィルタ ＆ 📎 形式（拡張子プリセット）フィルタ</h3>
+      <p>
+        サマリー行の右端にある 2 つのドロップダウンから、タブごとに素早く絞り込みができます。適用中は青くハイライトされ、横の「✕」ボタンからワンクリックで解除できます。
+      </p>
+      <ul style="margin-left: 20px; margin-bottom: 16px; color: #cbd5e1;">
+        <li><strong>📅 期間</strong>：<code>すべて</code> / <code>今日</code>（当日 00:00 以降） / <code>7日以内</code> / <code>30日以内</code> / <code>1年以内</code></li>
+        <li><strong>📎 形式</strong>：<code>すべて</code> / <code>PDF</code> / <code>Excel</code> / <code>Word</code> / <code>PowerPoint</code> / <code>画像</code> / <code>テキスト</code></li>
+      </ul>
+
       <h3>🗂 種別フィルタ</h3>
       <p>
-        検索バーの右にある 3 つのトグルで、一覧に出す対象を切り替えられます。クエリを変えずに絞り込めるので、「フォルダだけ探したい」といった場面で有効です。
+        テーブルヘッダーの右端にある 3 つのトグルで、一覧に出す対象を切り替えられます。クエリを変えずに絞り込めるので、「フォルダだけ探したい」といった場面で有効です。
       </p>
       <ul style="margin-left: 20px; margin-bottom: 16px; color: #cbd5e1;">
         <li><strong>📁 フォルダのみ</strong>：ディレクトリだけを表示</li>
@@ -1154,7 +1217,7 @@
           <code>C:\Users\&lt;ユーザー名&gt;\AppData\Roaming\Antigravity\FileSearchApp\config.json</code>
         </p>
         <p style="font-size: 0.9rem; color: var(--text-muted); margin-bottom: 0;">
-          ※ アプリを閉じても、最後に開いていたフォルダ、お気に入り、検索履歴（最大15件）、ソート状態、種別フィルタ、列幅、サイドバー開閉状態がそのまま復元されます。<strong>開いていたタブの枚数・構成だけは保存対象外</strong>で、次回起動時は常に1タブから始まります（検索したフォルダは履歴に残るため、そこから素早く再度開けます）。
+          ※ アプリを閉じても、開いていたタブ一覧とアクティブタブ、お気に入り、検索履歴（最大15件）、ソート状態、種別フィルタ、パスも検索設定、除外フォルダ設定、列幅、サイドバー開閉状態が自動的に保存・復元されます。
         </p>
       </div>
 
